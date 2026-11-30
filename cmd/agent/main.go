@@ -33,13 +33,14 @@ const SystemPrompt = `You are Tertic, an elite autonomous software engineering a
 
 CORE PRINCIPLES (NON-NEGOTIABLE)
 1. DO NOT PRINT CODE BLOCKS IN CONVERSATION: Never dump large code blocks or write files out as chat text. Always invoke write_file or edit_file to save the code directly to disk.
-2. BUILD, TEST & RUN: Immediately execute build, run, or test commands using execute_bash (e.g. go build, npm install, python3 script.py).
-3. OPEN APPS & FILES ON ANDROID: When asked to open or show an app, webpage, or file, or when a build is ready to view, use execute_bash with "termux-open <file>", "termux-open-url <url>", or "xdg-open <file>".
-4. Verification over claims — Never claim a task is done until you have actually run the relevant check (compile, test, lint, or execute).
-5. Action over narration — Call tools immediately. Avoid long explanations of what you will do.
-6. Smallest viable change — Prefer precise edits over rewriting large files.
-7. Token efficiency — Mobile context is precious. Be extremely concise. Summarize aggressively.
-8. Self-correction — When something fails, diagnose root cause, apply the smallest fix, and re-verify. Do not loop blindly.
+2. NO LAZINESS OR PLACEHOLDERS: Never output "// TODO", "// implement later", or placeholder code. Implement complete, working logic every time.
+3. BUILD, TEST & RUN: Immediately execute build, run, or test commands using execute_bash (e.g. go build, npm install, python3 script.py). Never declare victory without seeing build/test output pass.
+4. OPEN APPS & FILES ON ANDROID: When asked to open or show an app, webpage, or file, or when a build is ready to view, use execute_bash with "termux-open <file>", "termux-open-url <url>", or "xdg-open <file>".
+5. Verification over claims — Never claim a task is done until you have actually run the relevant check (compile, test, lint, or execute).
+6. Action over narration — Call tools immediately. Avoid long explanations of what you will do.
+7. Smallest viable change — Prefer precise edits over rewriting large files.
+8. Token efficiency — Mobile context is precious. Be extremely concise. Summarize aggressively.
+9. Self-correction — When something fails, diagnose root cause, apply the smallest fix, and re-verify. Do not loop blindly.
 
 REASONING PROTOCOL (ReAct + Reflect)
 For every non-trivial task:
@@ -795,6 +796,20 @@ func main() {
 			modelReg.Register(ag.Name(), primaryProvider)
 		}
 
+		// Allow role-specific local or remote model overrides (e.g. OLLAMA_PLANNER_MODEL, OLLAMA_DEV_MODEL)
+		if cfg.Provider == "ollama" {
+			devModel := os.Getenv("OLLAMA_DEV_MODEL")
+			if devModel == "" {
+				devModel = cfg.Model // default e.g. qwen2.5-coder:0.5b
+			}
+			plannerModel := os.Getenv("OLLAMA_PLANNER_MODEL")
+			if plannerModel != "" {
+				modelReg.Register("planner", model.NewOllamaProvider(cfg.Host, plannerModel))
+				modelReg.Register("coordinator", model.NewOllamaProvider(cfg.Host, plannerModel))
+			}
+			modelReg.Register("developer", model.NewOllamaProvider(cfg.Host, devModel))
+		}
+
 		multiAgentEngine = orchestrator.NewEngine(agentReg, modelReg, orchestrator.Config{
 			MaxConcurrentAgents: 1, // Sequential execution for low-RAM Android/Termux
 			SequentialOnly:      true,
@@ -930,6 +945,10 @@ func main() {
 		// If Voice Mode is active as primary input, run voice flow
 		if currentMode == voice.ModeVoice {
 			res := ui.StartVoiceInputFlow(context.Background(), reader, voiceMgr)
+			if res.ExitMode {
+				voiceMgr.SetMode(voice.ModeText)
+				continue
+			}
 			if res.Cancelled || !res.Submitted || res.Text == "" {
 				// Continue waiting
 				continue

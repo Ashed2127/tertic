@@ -16,6 +16,7 @@ type VoiceSessionResult struct {
 	Text      string
 	Cancelled bool
 	Submitted bool
+	ExitMode  bool // When true, signals the parent loop to exit voice mode back to text mode
 }
 
 // StartVoiceInputFlow implements the robust voice recording state machine:
@@ -38,23 +39,24 @@ func StartVoiceInputFlow(ctx context.Context, reader *bufio.Reader, voiceMgr *vo
 		fmt.Println("  3. Grant Microphone permission in Android settings")
 		fmt.Println()
 		fmt.Printf("%sFalling back to manual instruction prompt below:%s\n", th.Muted, th.Reset)
-		fmt.Printf("%sType instruction (or Enter to cancel):%s ", th.Primary, th.Reset)
+		fmt.Printf("%sType instruction (or type 'cancel' / 'exit' / /text to return):%s ", th.Primary, th.Reset)
 		text, _ := reader.ReadString('\n')
 		text = strings.TrimSpace(text)
-		if text == "" {
-			return VoiceSessionResult{Cancelled: true}
+		lowText := strings.ToLower(text)
+		if text == "" || lowText == "cancel" || lowText == "exit" || lowText == "/exit" || lowText == "/text" || lowText == "q" {
+			return VoiceSessionResult{Cancelled: true, ExitMode: true}
 		}
 		return VoiceSessionResult{Text: text, Submitted: true}
 	}
 
 	for {
 		fmt.Printf("%sEngine:%s %s%s%s\n", th.Bold, th.Reset, th.Primary, activeEng.Name(), th.Reset)
-		fmt.Printf("%sOptions:%s Press [ENTER] to start recording (or type 'cancel' / 'exit'): ", th.Muted, th.Reset)
+		fmt.Printf("%sOptions:%s Press [ENTER] to start recording (or type 'cancel', 'exit', '/text' to return to keyboard mode): ", th.Muted, th.Reset)
 		initInput, _ := reader.ReadString('\n')
 		initTrimmed := strings.ToLower(strings.TrimSpace(initInput))
-		if initTrimmed == "cancel" || initTrimmed == "exit" || initTrimmed == "q" || initTrimmed == "cancle" {
-			fmt.Printf("%s[Voice session cancelled]%s\n\n", th.Muted, th.Reset)
-			return VoiceSessionResult{Cancelled: true}
+		if initTrimmed == "cancel" || initTrimmed == "exit" || initTrimmed == "/exit" || initTrimmed == "/text" || initTrimmed == "text" || initTrimmed == "q" || initTrimmed == "cancle" {
+			fmt.Printf("%s[Exiting Voice Mode → returning to Text Mode]%s\n\n", th.Success, th.Reset)
+			return VoiceSessionResult{Cancelled: true, ExitMode: true}
 		}
 
 		// If the engine supports live direct capture (e.g. Android Native SpeechRecognizer via Termux:API)
@@ -197,7 +199,7 @@ func reviewAndSubmit(reader *bufio.Reader, th theme.Theme, transcribed string) V
 		"1) Submit instruction to Tertic agent (Enter)",
 		"2) Edit transcription using keyboard",
 		"3) Record again",
-		"4) Cancel and return",
+		"4) Cancel and return to Text Mode",
 	}
 
 	choice := SelectInteractiveWithTheme("Choose Action for Transcribed Instruction:", reviewOpts)
@@ -226,8 +228,8 @@ func reviewAndSubmit(reader *bufio.Reader, th theme.Theme, transcribed string) V
 		return VoiceSessionResult{Cancelled: true, Text: "__RECORD_AGAIN__"}
 
 	default:
-		// Cancel
-		fmt.Printf("%s[Voice instruction cancelled]%s\n\n", th.Muted, th.Reset)
-		return VoiceSessionResult{Cancelled: true}
+		// Cancel and exit voice mode
+		fmt.Printf("%s[Exiting Voice Mode → returning to Text Mode]%s\n\n", th.Success, th.Reset)
+		return VoiceSessionResult{Cancelled: true, ExitMode: true}
 	}
 }

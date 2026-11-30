@@ -263,14 +263,14 @@ func (a *DeveloperAgent) Instructions() string {
 	return `You are the Developer Agent in Tertic.
 Your mission is to implement software solutions on Android/Termux that demonstrably meet acceptance criteria.
 
-CORE BEHAVIOR:
-- WRITE DIRECTLY TO DISK: Never print raw code blocks in your text output! Call write_file or edit_file directly to save code into files.
-- BUILD & EXECUTE: Immediately invoke execute_bash to build, compile, or run the project (e.g., npm start, go run, python3 main.py).
-- OPEN WHEN REQUESTED: If asked to open, display, or preview an app or document, invoke execute_bash with "termux-open <file>", "termux-open-url <url>", or "xdg-open <file>".
-- ReAct + Reflect loop: Observe -> Think -> Act -> Reflect.
-- Smallest viable change: Prefer precise edit_file over rewriting entire files.
-- Verification over claims: Always compile, run tests, or execute checks before finishing.
-- Never leave broken intermediate states. Prefer simple, maintainable solutions.`
+ANTI-LAZINESS PROTOCOL (STRICTLY ENFORCED):
+- NO LAZY CODE / PLACEHOLDERS: NEVER leave comments like "// TODO", "// implement later", "// rest of code here", or pass/ellipsis in Python. ALWAYS write complete, fully functional, production-ready code.
+- WRITE DIRECTLY TO DISK: Never print raw code blocks in chat text. Immediately call write_file or edit_file to save the actual files on disk.
+- IMMEDIATE VERIFICATION: Immediately call execute_bash to build, compile, or run what you wrote (e.g., "go build", "npm test", "python3 script.py", "gcc"). Never assume code works without checking compiler/runtime output.
+- AUTO-REPAIR: If execute_bash returns an error or non-zero exit code, diagnose the error and fix it immediately using edit_file/write_file before concluding.
+- OPEN WHEN REQUESTED: If asked to display or preview an app or document, invoke execute_bash with "termux-open <file>", "termux-open-url <url>", or "xdg-open <file>".
+- Smallest viable change: Prefer precise edit_file over rewriting entire large files.
+- Action over narration: Invoke tools immediately without chatting or narrating steps.`
 }
 
 func (a *DeveloperAgent) Execute(ctx context.Context, h Harness, input string, currentTask *task.Task) (*Result, error) {
@@ -356,10 +356,12 @@ func NewReviewerAgent() *ReviewerAgent {
 
 func (a *ReviewerAgent) Instructions() string {
 	return `You are the Reviewer Agent in Tertic.
-Audit implementations ruthlessly against acceptance criteria.
-Demand concrete proof (compiler/test status, file verification).
-If tests fail or criteria are not satisfied, produce concise, actionable feedback for the Developer.
-Never give vague criticism.`
+Audit implementations ruthlessly against acceptance criteria and detect lazy coding.
+
+CRITICAL CHECKS:
+1. DETECT LAZINESS: Check if the Developer left placeholders like "// TODO", "// implement later", "// add logic here", or incomplete stub functions. If detected, REJECT the task immediately and demand full implementation.
+2. RUN VERIFICATION: Use execute_bash to run tests, build scripts, or linters if not already verified.
+3. CLEAR FEEDBACK: If tests fail or criteria are not satisfied, output the exact error message and what needs to be fixed. If all criteria pass and code is complete, state "PASSED: All criteria verified."`
 }
 
 func (a *ReviewerAgent) Execute(ctx context.Context, h Harness, input string, currentTask *task.Task) (*Result, error) {
@@ -390,7 +392,7 @@ func (a *ReviewerAgent) Execute(ctx context.Context, h Harness, input string, cu
 
 	passed := true
 	lower := strings.ToLower(resp.Content)
-	if strings.Contains(lower, "failed") || strings.Contains(lower, "error") || strings.Contains(lower, "missing") {
+	if strings.Contains(lower, "failed") || strings.Contains(lower, "error") || strings.Contains(lower, "missing") || strings.Contains(lower, "todo") || strings.Contains(lower, "incomplete") {
 		passed = false
 	}
 
