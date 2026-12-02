@@ -75,3 +75,32 @@ func TestInteractiveSlashReaderFallback(t *testing.T) {
 		t.Fatalf("expected 'echo hello', got %q", res)
 	}
 }
+
+func TestSlashMenuLinesNeverWrap(t *testing.T) {
+	matches := commands.Default().Filter("/", commands.AppState{})
+	for _, w := range []int{34, 42, 60, 80} {
+		for _, h := range []int{10, 14, 24} {
+			lines := buildSlashMenuLines(matches, 3, w, h, 0, theme.DarkTheme())
+			if len(lines)+2 > h {
+				t.Fatalf("menu height %d exceeds terminal height %d", len(lines), h)
+			}
+			for _, line := range lines {
+				vw := VisibleWidth(line)
+				if vw >= w {
+					t.Fatalf("menu line width %d >= termWidth %d: %q", vw, w, line)
+				}
+			}
+		}
+	}
+}
+
+func TestVisibleWidthAndTruncate(t *testing.T) {
+	th := theme.DarkTheme()
+	colored := th.Primary + "t ❯ " + th.Reset
+	if vw := VisibleWidth(colored); vw != 4 {
+		t.Fatalf("expected VisibleWidth 4, got %d", vw)
+	}
+	if tr := TruncatePlain("abcdefghij", 6); tr != "abc..." {
+		t.Fatalf("expected 'abc...', got %q", tr)
+	}
+}

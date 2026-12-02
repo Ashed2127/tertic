@@ -3,34 +3,11 @@ package ui
 import (
 	"fmt"
 	"strings"
-	"syscall"
-	"unsafe"
 
 	"github.com/Ashed2127/tertic/internal/commands"
 	"github.com/Ashed2127/tertic/internal/theme"
 	"github.com/Ashed2127/tertic/internal/voice"
 )
-
-type winsize struct {
-	Row    uint16
-	Col    uint16
-	Xpixel uint16
-	Ypixel uint16
-}
-
-// GetTerminalWidth returns the column width of the terminal (default 80 if cannot detect)
-func GetTerminalWidth() int {
-	ws := &winsize{}
-	ret, _, _ := syscall.Syscall(syscall.SYS_IOCTL,
-		uintptr(syscall.Stdin),
-		uintptr(syscall.TIOCGWINSZ),
-		uintptr(unsafe.Pointer(ws)))
-
-	if int(ret) == 0 && ws.Col > 0 {
-		return int(ws.Col)
-	}
-	return 80
-}
 
 // RenderBanner renders the modern minimalist Tertic header
 func RenderBanner(version, provider, modelName, workDir string, inputMode voice.InputMode) {

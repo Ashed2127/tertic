@@ -79,10 +79,14 @@ type Indicator struct {
 
 // NewIndicator creates an indicator with adaptive animated glyphs
 func NewIndicator(msg string) *Indicator {
-	cleanMsg := msg
-	if len(cleanMsg) > 65 {
-		cleanMsg = cleanMsg[:62] + "..."
+	maxW := GetTerminalWidth() - 4
+	if maxW > 65 {
+		maxW = 65
 	}
+	if maxW < 20 {
+		maxW = 20
+	}
+	cleanMsg := TruncatePlain(msg, maxW)
 	th := theme.Current()
 
 	// High-elegance dots/sine pulsing spinner
@@ -183,10 +187,14 @@ func (ind *Indicator) Update(newMsg string) {
 	if !ind.enabled {
 		return
 	}
-	cleanMsg := newMsg
-	if len(cleanMsg) > 65 {
-		cleanMsg = cleanMsg[:62] + "..."
+	maxW := GetTerminalWidth() - 4
+	if maxW > 65 {
+		maxW = 65
 	}
+	if maxW < 20 {
+		maxW = 20
+	}
+	cleanMsg := TruncatePlain(newMsg, maxW)
 	ind.mu.Lock()
 	ind.msg = cleanMsg
 	ind.mu.Unlock()

@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/Ashed2127/tertic/internal/commands"
@@ -43,7 +44,6 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 	var oldState syscall.Termios
 	ret, _, _ := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCGETS), uintptr(unsafe.Pointer(&oldState)), 0, 0, 0)
 	if int(ret) != 0 {
-		// Non-terminal fallback (e.g. pipes, redirect)
 		fmt.Print(r.promptPrefix)
 		line, err := fallbackReader.ReadString('\n')
 		if err != nil {
@@ -52,7 +52,6 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 		return strings.TrimRight(line, "\r\n"), nil
 	}
 
-	// Terminal raw non-canonical mode
 	raw := oldState
 	raw.Lflag &^= (syscall.ICANON | syscall.ECHO)
 	raw.Cc[syscall.VMIN] = 1
@@ -60,44 +59,52 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 	_, _, _ = syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCSETS), uintptr(unsafe.Pointer(&raw)), 0, 0, 0)
 
 	defer func() {
-		// Always restore terminal mode
 		_, _, _ = syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCSETS), uintptr(unsafe.Pointer(&oldState)), 0, 0, 0)
 	}()
 
 	var input []rune
 	selectedIndex := 0
 	menuOpen := false
-	renderedMenuLines := 0
+	prevCursorRow := 0
 	histIdx := len(r.history)
 	draftInput := ""
 
-	clearMenu := func() {
-		if renderedMenuLines > 0 {
-			for i := 0; i < renderedMenuLines; i++ {
-				// Move down, clear line
-				fmt.Print("\033[1B\r\033[2K")
-			}
-			// Move cursor back up to input line
-			fmt.Printf("\033[%dA", renderedMenuLines)
-			renderedMenuLines = 0
-		}
-	}
+	promptVisibleWidth := VisibleWidth(r.promptPrefix)
 
-	renderLineAndMenu := func(matches []commands.Command) {
+	// render atomically erases from the top of the prompt region (\r\033[J),
+	// writes the prompt+input once, optionally writes the menu below (guaranteed <= termWidth-1 per line),
+	// and repositions the cursor back onto the input line without reprinting text.
+	render := func(matches []commands.Command) {
 		th := theme.Current()
-		termWidth := GetTerminalWidth()
-		if termWidth < 40 {
-			termWidth = 40
+		termWidth, termHeight := GetTerminalSize()
+		if termWidth < 30 {
+			termWidth = 30
+		}
+		if termHeight < 8 {
+			termHeight = 8
 		}
 
-		// 1. Clear any existing rendered menu below
-		clearMenu()
+		var sb strings.Builder
 
-		// 2. Render input prompt + current typed text
-		// Move to start of line, clear it, write prompt and input
-		fmt.Printf("\r\033[2K%s%s", r.promptPrefix, string(input))
+		// Move back up to row 0 of our prompt region and erase to bottom of screen.
+		if prevCursorRow > 0 {
+			sb.WriteString(fmt.Sprintf("\033[%dA", prevCursorRow))
+		}
+		sb.WriteString("\r\033[J")
 
-		// 3. Render suggestions below if menu is open
+		// Print prompt + current input once
+		inputStr := string(input)
+		sb.WriteString(r.promptPrefix)
+		sb.WriteString(inputStr)
+
+		totalCols := promptVisibleWidth + utf8.RuneCountInString(inputStr)
+		newCursorRow := 0
+		newCursorCol := 0
+		if totalCols > 0 {
+			newCursorRow = (totalCols - 1) / termWidth
+			newCursorCol = totalCols - newCursorRow*termWidth
+		}
+
 		if menuOpen && len(matches) > 0 {
 			if selectedIndex >= len(matches) {
 				selectedIndex = len(matches) - 1
@@ -106,225 +113,261 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 				selectedIndex = 0
 			}
 
-			// We will collect menu lines
-			var menuLines []string
-			menuLines = append(menuLines, "")
-			menuLines = append(menuLines, fmt.Sprintf("  %s%sCOMMANDS%s", th.Bold, th.Border, th.Reset))
-			menuLines = append(menuLines, "")
-
-			// Max visible items to fit nicely on mobile screens
-			maxItems := 8
-			if len(matches) < maxItems {
-				maxItems = len(matches)
-			}
-
-			// Calculate scroll window around selectedIndex
-			startIdx := 0
-			if selectedIndex >= maxItems {
-				startIdx = selectedIndex - maxItems + 1
-			}
-			endIdx := startIdx + maxItems
-			if endIdx > len(matches) {
-				endIdx = len(matches)
-			}
-
-			for i := startIdx; i < endIdx; i++ {
-				cmd := matches[i]
-				desc := cmd.Description
-				// Truncate description if terminal is narrow
-				maxDescLen := termWidth - 20
-				if maxDescLen < 15 {
-					maxDescLen = 15
-				}
-				if len(desc) > maxDescLen {
-					desc = desc[:maxDescLen-3] + "..."
-				}
-
-				if i == selectedIndex {
-					// Highlighted row
-					menuLines = append(menuLines, fmt.Sprintf("  \033[7m %-12s %s \033[0m", cmd.Name, desc))
-				} else {
-					menuLines = append(menuLines, fmt.Sprintf("  %s%-12s%s %s%s%s", th.Primary, cmd.Name, th.Reset, th.Muted, desc, th.Reset))
-				}
-			}
-
-			menuLines = append(menuLines, "")
-			menuLines = append(menuLines, fmt.Sprintf("  %s↑↓ Navigate  TAB Complete  ENTER Select  ESC Close%s", th.Muted, th.Reset))
-
-			// Print each line of menu below the input line
+			menuLines := buildSlashMenuLines(matches, selectedIndex, termWidth, termHeight, newCursorRow, th)
 			for _, mLine := range menuLines {
-				fmt.Printf("\n\r\033[2K%s", mLine)
+				sb.WriteString("\n\r")
+				sb.WriteString(mLine)
 			}
-			renderedMenuLines = len(menuLines)
 
-			// Move cursor back to input line, and position at end of input
-			fmt.Printf("\033[%dA\r%s%s", renderedMenuLines, r.promptPrefix, string(input))
+			// Move back up to input cursor row and advance to cursor column without reprinting text
+			sb.WriteString(fmt.Sprintf("\033[%dA\r", len(menuLines)))
+			if newCursorCol > 0 {
+				moveCol := newCursorCol
+				if moveCol >= termWidth {
+					moveCol = termWidth - 1
+				}
+				if moveCol > 0 {
+					sb.WriteString(fmt.Sprintf("\033[%dC", moveCol))
+				}
+			}
 		}
+
+		prevCursorRow = newCursorRow
+		_, _ = os.Stdout.WriteString(sb.String())
+	}
+
+	clearAllAndPrintFinal := func(text string) {
+		var sb strings.Builder
+		if prevCursorRow > 0 {
+			sb.WriteString(fmt.Sprintf("\033[%dA", prevCursorRow))
+		}
+		sb.WriteString("\r\033[J")
+		sb.WriteString(r.promptPrefix)
+		sb.WriteString(text)
+		sb.WriteString("\n")
+		prevCursorRow = 0
+		_, _ = os.Stdout.WriteString(sb.String())
 	}
 
 	// Initial render
-	fmt.Printf("\r\033[2K%s", r.promptPrefix)
+	render(nil)
 
-	buf := make([]byte, 16)
-	for {
+	updateSlashState := func(resetSelection bool) []commands.Command {
 		curStr := string(input)
-		isSlash := strings.HasPrefix(curStr, "/")
-		var matches []commands.Command
-		if isSlash && menuOpen {
-			matches = r.registry.Filter(curStr, r.state)
+		if strings.HasPrefix(curStr, "/") {
+			menuOpen = true
+			if resetSelection {
+				selectedIndex = 0
+			}
+			return r.registry.Filter(curStr, r.state)
 		}
+		menuOpen = false
+		return nil
+	}
 
+	buf := make([]byte, 64)
+	for {
 		n, err := os.Stdin.Read(buf)
 		if err != nil {
-			clearMenu()
-			return curStr, err
+			if prevCursorRow > 0 {
+				fmt.Printf("\033[%dA", prevCursorRow)
+			}
+			fmt.Print("\r\033[J")
+			return string(input), err
 		}
 		if n == 0 {
 			continue
 		}
 
-		// Single byte key
-		if n == 1 {
-			b := buf[0]
-
-			// ENTER
-			if b == '\n' || b == '\r' {
-				clearMenu()
-				if menuOpen && len(matches) > 0 && selectedIndex >= 0 && selectedIndex < len(matches) {
-					// Execute the selected command directly
-					sel := matches[selectedIndex].Name
-					fmt.Printf("\r\033[2K%s%s\n", r.promptPrefix, sel)
-					return sel, nil
+		data := buf[:n]
+		for len(data) > 0 {
+			// Escape sequences
+			if data[0] == 27 {
+				if len(data) >= 3 && data[1] == 91 {
+					// Parse CSI sequence (e.g. \033[A, \033[B)
+					seqEnd := 2
+					for seqEnd < len(data) && (data[seqEnd] < 0x40 || data[seqEnd] > 0x7E) {
+						seqEnd++
+					}
+					if seqEnd < len(data) {
+						code := data[seqEnd]
+						data = data[seqEnd+1:]
+						matches := updateSlashState(false)
+						switch code {
+						case 'A': // UP arrow
+							if menuOpen && len(matches) > 0 {
+								if selectedIndex > 0 {
+									selectedIndex--
+								} else {
+									selectedIndex = len(matches) - 1
+								}
+								render(matches)
+							} else if !menuOpen && len(r.history) > 0 {
+								if histIdx == len(r.history) {
+									draftInput = string(input)
+								}
+								if histIdx > 0 {
+									histIdx--
+									input = []rune(r.history[histIdx])
+									render(nil)
+								}
+							}
+						case 'B': // DOWN arrow
+							if menuOpen && len(matches) > 0 {
+								if selectedIndex < len(matches)-1 {
+									selectedIndex++
+								} else {
+									selectedIndex = 0
+								}
+								render(matches)
+							} else if !menuOpen && len(r.history) > 0 {
+								if histIdx < len(r.history)-1 {
+									histIdx++
+									input = []rune(r.history[histIdx])
+									render(nil)
+								} else if histIdx == len(r.history)-1 {
+									histIdx = len(r.history)
+									input = []rune(draftInput)
+									render(nil)
+								}
+							}
+						}
+						continue
+					}
 				}
-				fmt.Printf("\r\033[2K%s%s\n", r.promptPrefix, curStr)
-				return curStr, nil
-			}
 
-			// TAB: autocomplete selected command or @file prefix
-			if b == '\t' {
-				if menuOpen && len(matches) > 0 && selectedIndex >= 0 && selectedIndex < len(matches) {
-					sel := matches[selectedIndex].Name
-					input = []rune(sel)
-					matches = r.registry.Filter(string(input), r.state)
-					renderLineAndMenu(matches)
-				} else if atCompleted, ok := completeAtPath(string(input)); ok {
-					input = []rune(atCompleted)
-					renderLineAndMenu(nil)
+				// Standalone ESC
+				data = data[1:]
+				if menuOpen {
+					menuOpen = false
+					render(nil)
+				} else {
+					input = nil
+					render(nil)
 				}
 				continue
 			}
 
-			// Ctrl+C
-			if b == 3 {
-				clearMenu()
-				fmt.Printf("\r\033[2K%s\n", r.promptPrefix)
+			b := data[0]
+			if b == '\n' || b == '\r' {
+				matches := updateSlashState(false)
+				if menuOpen && len(matches) > 0 && selectedIndex >= 0 && selectedIndex < len(matches) {
+					sel := matches[selectedIndex].Name
+					clearAllAndPrintFinal(sel)
+					return sel, nil
+				}
+				curStr := string(input)
+				clearAllAndPrintFinal(curStr)
+				return curStr, nil
+			}
+
+			if b == '\t' {
+				data = data[1:]
+				matches := updateSlashState(false)
+				if menuOpen && len(matches) > 0 && selectedIndex >= 0 && selectedIndex < len(matches) {
+					sel := matches[selectedIndex].Name
+					input = []rune(sel)
+					matches = updateSlashState(true)
+					render(matches)
+				} else if atCompleted, ok := completeAtPath(string(input)); ok {
+					input = []rune(atCompleted)
+					render(nil)
+				}
+				continue
+			}
+
+			if b == 3 { // Ctrl+C
+				clearAllAndPrintFinal("")
 				return "", nil
 			}
 
-			// Ctrl+D / EOF
-			if b == 4 {
-				clearMenu()
+			if b == 4 { // Ctrl+D
+				data = data[1:]
 				if len(input) == 0 {
+					clearAllAndPrintFinal("")
 					return "/exit", nil
 				}
 				continue
 			}
 
-			// Backspace / Delete (127 or 8)
-			if b == 127 || b == 8 {
+			if b == 127 || b == 8 { // Backspace
+				data = data[1:]
 				if len(input) > 0 {
 					input = input[:len(input)-1]
-					curStr = string(input)
-					if strings.HasPrefix(curStr, "/") {
-						menuOpen = true
-						matches = r.registry.Filter(curStr, r.state)
-					} else {
-						menuOpen = false
-						clearMenu()
-					}
-					renderLineAndMenu(matches)
+					matches := updateSlashState(true)
+					render(matches)
 				}
 				continue
 			}
 
-			// ESC (27) - closes menu if open, or clears input line
-			if b == 27 {
-				if menuOpen {
-					menuOpen = false
-					clearMenu()
-					renderLineAndMenu(nil)
-				} else {
-					// Clear the input line if ESC pressed while typing
-					input = nil
-					clearMenu()
-					renderLineAndMenu(nil)
+			if b >= 32 {
+				rn, sz := utf8.DecodeRune(data)
+				if rn != utf8.RuneError || sz == 1 {
+					data = data[sz:]
+					if rn >= 32 {
+						input = append(input, rn)
+						matches := updateSlashState(true)
+						render(matches)
+					}
+					continue
 				}
-				continue
 			}
 
-			// Regular printable character
-			if b >= 32 && b <= 126 {
-				input = append(input, rune(b))
-				curStr = string(input)
-				if strings.HasPrefix(curStr, "/") {
-					menuOpen = true
-					selectedIndex = 0
-					matches = r.registry.Filter(curStr, r.state)
-				} else {
-					if menuOpen {
-						menuOpen = false
-						clearMenu()
-					}
-				}
-				renderLineAndMenu(matches)
-				continue
-			}
-		}
-
-		// Multi-byte ANSI sequences (Arrow keys, etc.)
-		if n >= 3 && buf[0] == 27 && buf[1] == 91 {
-			switch buf[2] {
-			case 'A': // UP arrow
-				if menuOpen && len(matches) > 0 {
-					if selectedIndex > 0 {
-						selectedIndex--
-					} else {
-						selectedIndex = len(matches) - 1
-					}
-					renderLineAndMenu(matches)
-				} else if !menuOpen && len(r.history) > 0 {
-					if histIdx == len(r.history) {
-						draftInput = string(input)
-					}
-					if histIdx > 0 {
-						histIdx--
-						input = []rune(r.history[histIdx])
-						renderLineAndMenu(nil)
-					}
-				}
-			case 'B': // DOWN arrow
-				if menuOpen && len(matches) > 0 {
-					if selectedIndex < len(matches)-1 {
-						selectedIndex++
-					} else {
-						selectedIndex = 0
-					}
-					renderLineAndMenu(matches)
-				} else if !menuOpen && len(r.history) > 0 {
-					if histIdx < len(r.history)-1 {
-						histIdx++
-						input = []rune(r.history[histIdx])
-						renderLineAndMenu(nil)
-					} else if histIdx == len(r.history)-1 {
-						histIdx = len(r.history)
-						input = []rune(draftInput)
-						renderLineAndMenu(nil)
-					}
-				}
-			}
-			continue
+			data = data[1:]
 		}
 	}
+}
+
+func buildSlashMenuLines(matches []commands.Command, selectedIndex, termWidth, termHeight, cursorRow int, th theme.Theme) []string {
+	maxItems := 8
+	availForItems := termHeight - 6 - cursorRow
+	if availForItems < 2 {
+		availForItems = 2
+	}
+	if availForItems < maxItems {
+		maxItems = availForItems
+	}
+	if len(matches) < maxItems {
+		maxItems = len(matches)
+	}
+
+	startIdx := 0
+	if selectedIndex >= maxItems {
+		startIdx = selectedIndex - maxItems + 1
+	}
+	endIdx := startIdx + maxItems
+	if endIdx > len(matches) {
+		endIdx = len(matches)
+	}
+
+	var menuLines []string
+	menuLines = append(menuLines, fmt.Sprintf("  %s%sCOMMANDS%s", th.Bold, th.Border, th.Reset))
+
+	nameColW := 13
+	prefixW := 2 + 1 + nameColW + 1 // "  " + " " + name + " "
+	maxDescLen := termWidth - prefixW - 2
+	if maxDescLen < 8 {
+		maxDescLen = 8
+	}
+
+	for i := startIdx; i < endIdx; i++ {
+		cmd := matches[i]
+		cmdName := TruncatePlain(cmd.Name, nameColW)
+		desc := TruncatePlain(cmd.Description, maxDescLen)
+		if i == selectedIndex {
+			menuLines = append(menuLines, fmt.Sprintf("  \033[7m %-*s %s \033[0m", nameColW, cmdName, desc))
+		} else {
+			menuLines = append(menuLines, fmt.Sprintf("  %s%-*s%s %s%s%s", th.Primary, nameColW, cmdName, th.Reset, th.Muted, desc, th.Reset))
+		}
+	}
+
+	footerText := "↑↓ Navigate  TAB Complete  ENTER Select  ESC Close"
+	if termWidth < 56 {
+		footerText = "↑↓ Nav  TAB Fill  ENTER Run  ESC"
+	}
+	footerText = TruncatePlain(footerText, termWidth-3)
+	menuLines = append(menuLines, fmt.Sprintf("  %s%s%s", th.Muted, footerText, th.Reset))
+	return menuLines
 }
 
 func completeAtPath(cur string) (string, bool) {
