@@ -54,7 +54,36 @@ func GetTerminalHeight() int {
 	return h
 }
 
-// VisibleWidth returns the printable rune count of s, skipping ANSI CSI escape sequences.
+// RuneDisplayWidth returns conservative terminal column width (1 or 2) for a rune.
+func RuneDisplayWidth(r rune) int {
+	if r < 32 || r == 0x7F {
+		return 0
+	}
+	// Common wide/emoji/CJK ranges so lines never unexpectedly wrap
+	if (r >= 0x1100 && r <= 0x115F) ||
+		(r >= 0x2E80 && r <= 0xA4CF) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE10 && r <= 0xFE6F) ||
+		(r >= 0xFF01 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) ||
+		(r >= 0x1F300 && r <= 0x1FAFF) ||
+		(r >= 0x2600 && r <= 0x26FF) {
+		return 2
+	}
+	return 1
+}
+
+// StringDisplayWidth returns the terminal column width of plain text (no ANSI escapes).
+func StringDisplayWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		w += RuneDisplayWidth(r)
+	}
+	return w
+}
+
+// VisibleWidth returns the printable column width of s, skipping ANSI CSI escape sequences.
 func VisibleWidth(s string) int {
 	count := 0
 	inEsc := false
@@ -65,33 +94,52 @@ func VisibleWidth(s string) int {
 			continue
 		}
 		if inEsc {
-			// CSI sequence ends at byte in 0x40..0x7E (excluding '[')
 			if s[i] >= 0x40 && s[i] <= 0x7E && s[i] != '[' {
 				inEsc = false
 			}
 			i++
 			continue
 		}
-		_, size := utf8.DecodeRuneInString(s[i:])
-		count++
+		r, size := utf8.DecodeRuneInString(s[i:])
+		count += RuneDisplayWidth(r)
 		i += size
 	}
 	return count
 }
 
-// TruncatePlain truncates a plain string (no ANSI escapes) to at most maxRunes runes.
-func TruncatePlain(s string, maxRunes int) string {
-	if maxRunes <= 0 {
+// TruncatePlain truncates a plain string (no ANSI escapes) so its display width is <= maxCols.
+func TruncatePlain(s string, maxCols int) string {
+	if maxCols <= 0 {
 		return ""
 	}
-	// Flatten newlines/tabs to single spaces for single-line UI rows
 	s = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(s)
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
+	if StringDisplayWidth(s) <= maxCols {
 		return s
 	}
-	if maxRunes <= 3 {
-		return string(runes[:maxRunes])
+	if maxCols <= 3 {
+		var out strings.Builder
+		w := 0
+		for _, r := range s {
+			rw := RuneDisplayWidth(r)
+			if w+rw > maxCols {
+				break
+			}
+			out.WriteRune(r)
+			w += rw
+		}
+		return out.String()
 	}
-	return string(runes[:maxRunes-3]) + "..."
+	limit := maxCols - 3
+	var out strings.Builder
+	w := 0
+	for _, r := range s {
+		rw := RuneDisplayWidth(r)
+		if w+rw > limit {
+			break
+		}
+		out.WriteRune(r)
+		w += rw
+	}
+	out.WriteString("...")
+	return out.String()
 }

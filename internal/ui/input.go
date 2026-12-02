@@ -160,10 +160,10 @@ func SelectInteractiveWithTheme(title string, options []string) int {
 		}
 		sb.WriteString("\r\033[J")
 
-		safeTitle := TruncatePlain(title, termWidth-1)
+		safeTitle := TruncatePlain(title, termWidth-3)
 		sb.WriteString(fmt.Sprintf("%s%s%s\n", th.Bold, safeTitle, th.Reset))
 
-		maxOptLen := termWidth - 5
+		maxOptLen := termWidth - 7
 		if maxOptLen < 10 {
 			maxOptLen = 10
 		}
@@ -200,7 +200,7 @@ func SelectInteractiveWithTheme(title string, options []string) int {
 				restore()
 				os.Exit(0)
 			}
-		} else if n >= 3 && buf[0] == 27 && buf[1] == 91 {
+		} else if n >= 3 && buf[0] == 27 && (buf[1] == '[' || buf[1] == 'O') {
 			switch buf[2] {
 			case 'A': // UP arrow
 				if selected > 0 {

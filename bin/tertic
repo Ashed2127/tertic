@@ -242,23 +242,24 @@ cmd_code() {
     # Ensure wake lock is engaged so Android doesn't kill the task
     command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock
 
-    AGENT_BIN="$TERTIC_BIN/tertic-agent"
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    AGENT_BIN="$SCRIPT_DIR/tertic-agent"
     
-    # Check local repo bin or global bin
+    # Prefer local repo bin when running from repo; otherwise global bin or build
     if [ ! -x "$AGENT_BIN" ]; then
-        if [ -x "$SCRIPT_DIR/tertic-agent" ]; then
-            AGENT_BIN="$SCRIPT_DIR/tertic-agent"
+        if [ -x "$TERTIC_BIN/tertic-agent" ]; then
+            AGENT_BIN="$TERTIC_BIN/tertic-agent"
         elif command -v tertic-agent >/dev/null 2>&1; then
             AGENT_BIN="$(command -v tertic-agent)"
         else
             echo -e "${YELLOW}Compiling Tertic Go Agent...${NC}"
             if command -v go >/dev/null 2>&1; then
-                (cd "$SCRIPT_DIR/.." && go build -o "$SCRIPT_DIR/tertic-agent" cmd/agent/main.go)
-                AGENT_BIN="$SCRIPT_DIR/tertic-agent"
+                (cd "$SCRIPT_DIR/.." && go build -o "$SCRIPT_DIR/tertic-agent" ./cmd/agent)
+                SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    AGENT_BIN="$SCRIPT_DIR/tertic-agent"
             else
                 echo -e "${RED}Error: tertic-agent binary not found and 'go' is not installed.${NC}"
-                echo "Please run: pkg install golang && cd tertic && go build -o bin/tertic-agent cmd/agent/main.go"
+                echo "Please run: pkg install golang && cd tertic && go build -o bin/tertic-agent ./cmd/agent"
                 exit 1
             fi
         fi

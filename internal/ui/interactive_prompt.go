@@ -71,8 +71,18 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 
 	promptVisibleWidth := VisibleWidth(r.promptPrefix)
 
+	computeCursorPos := func(inputStr string, termWidth int) (row, col int) {
+		totalCols := promptVisibleWidth + StringDisplayWidth(inputStr)
+		if totalCols <= 0 {
+			return 0, 0
+		}
+		row = (totalCols - 1) / termWidth
+		col = totalCols - row*termWidth
+		return row, col
+	}
+
 	// render atomically erases from the top of the prompt region (\r\033[J),
-	// writes the prompt+input once, optionally writes the menu below (guaranteed <= termWidth-1 per line),
+	// writes the prompt+input once, optionally writes the menu below (guaranteed < termWidth per line),
 	// and repositions the cursor back onto the input line without reprinting text.
 	render := func(matches []commands.Command) {
 		th := theme.Current()
@@ -86,24 +96,16 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 
 		var sb strings.Builder
 
-		// Move back up to row 0 of our prompt region and erase to bottom of screen.
 		if prevCursorRow > 0 {
 			sb.WriteString(fmt.Sprintf("\033[%dA", prevCursorRow))
 		}
 		sb.WriteString("\r\033[J")
 
-		// Print prompt + current input once
 		inputStr := string(input)
 		sb.WriteString(r.promptPrefix)
 		sb.WriteString(inputStr)
 
-		totalCols := promptVisibleWidth + utf8.RuneCountInString(inputStr)
-		newCursorRow := 0
-		newCursorCol := 0
-		if totalCols > 0 {
-			newCursorRow = (totalCols - 1) / termWidth
-			newCursorCol = totalCols - newCursorRow*termWidth
-		}
+		newCursorRow, newCursorCol := computeCursorPos(inputStr, termWidth)
 
 		if menuOpen && len(matches) > 0 {
 			if selectedIndex >= len(matches) {
@@ -119,7 +121,6 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 				sb.WriteString(mLine)
 			}
 
-			// Move back up to input cursor row and advance to cursor column without reprinting text
 			sb.WriteString(fmt.Sprintf("\033[%dA\r", len(menuLines)))
 			if newCursorCol > 0 {
 				moveCol := newCursorCol
@@ -149,7 +150,7 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 		_, _ = os.Stdout.WriteString(sb.String())
 	}
 
-	// Initial render
+	// Initial prompt render
 	render(nil)
 
 	updateSlashState := func(resetSelection bool) []commands.Command {
@@ -181,17 +182,26 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 
 		data := buf[:n]
 		for len(data) > 0 {
-			// Escape sequences
+			// Escape sequences (CSI \033[... and SS3 \033O...)
 			if data[0] == 27 {
-				if len(data) >= 3 && data[1] == 91 {
-					// Parse CSI sequence (e.g. \033[A, \033[B)
-					seqEnd := 2
-					for seqEnd < len(data) && (data[seqEnd] < 0x40 || data[seqEnd] > 0x7E) {
-						seqEnd++
+				if len(data) >= 3 && (data[1] == '[' || data[1] == 'O') {
+					var code byte
+					var nextIdx int
+					if data[1] == 'O' {
+						code = data[2]
+						nextIdx = 3
+					} else {
+						seqEnd := 2
+						for seqEnd < len(data) && (data[seqEnd] < 0x40 || data[seqEnd] > 0x7E) {
+							seqEnd++
+						}
+						if seqEnd < len(data) {
+							code = data[seqEnd]
+							nextIdx = seqEnd + 1
+						}
 					}
-					if seqEnd < len(data) {
-						code := data[seqEnd]
-						data = data[seqEnd+1:]
+					if nextIdx > 0 {
+						data = data[nextIdx:]
 						matches := updateSlashState(false)
 						switch code {
 						case 'A': // UP arrow
@@ -293,9 +303,16 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 			if b == 127 || b == 8 { // Backspace
 				data = data[1:]
 				if len(input) > 0 {
+					wasMenuOpen := menuOpen
+					removedRune := input[len(input)-1]
 					input = input[:len(input)-1]
 					matches := updateSlashState(true)
-					render(matches)
+					// Fast path for single-char ASCII erase when menu was and stays closed on row 0
+					if !wasMenuOpen && !menuOpen && prevCursorRow == 0 && RuneDisplayWidth(removedRune) == 1 {
+						_, _ = os.Stdout.WriteString("\b \b")
+					} else {
+						render(matches)
+					}
 				}
 				continue
 			}
@@ -305,9 +322,21 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 				if rn != utf8.RuneError || sz == 1 {
 					data = data[sz:]
 					if rn >= 32 {
+						wasMenuOpen := menuOpen
 						input = append(input, rn)
 						matches := updateSlashState(true)
-						render(matches)
+						if !wasMenuOpen && !menuOpen {
+							// Fast path: echo character directly instead of clearing & reprinting entire prompt
+							termWidth := GetTerminalWidth()
+							if termWidth < 30 {
+								termWidth = 30
+							}
+							newRow, _ := computeCursorPos(string(input), termWidth)
+							prevCursorRow = newRow
+							_, _ = os.Stdout.WriteString(string(rn))
+						} else {
+							render(matches)
+						}
 					}
 					continue
 				}
@@ -345,7 +374,7 @@ func buildSlashMenuLines(matches []commands.Command, selectedIndex, termWidth, t
 
 	nameColW := 13
 	prefixW := 2 + 1 + nameColW + 1 // "  " + " " + name + " "
-	maxDescLen := termWidth - prefixW - 2
+	maxDescLen := termWidth - prefixW - 4
 	if maxDescLen < 8 {
 		maxDescLen = 8
 	}
@@ -362,10 +391,10 @@ func buildSlashMenuLines(matches []commands.Command, selectedIndex, termWidth, t
 	}
 
 	footerText := "↑↓ Navigate  TAB Complete  ENTER Select  ESC Close"
-	if termWidth < 56 {
+	if termWidth < 58 {
 		footerText = "↑↓ Nav  TAB Fill  ENTER Run  ESC"
 	}
-	footerText = TruncatePlain(footerText, termWidth-3)
+	footerText = TruncatePlain(footerText, termWidth-4)
 	menuLines = append(menuLines, fmt.Sprintf("  %s%s%s", th.Muted, footerText, th.Reset))
 	return menuLines
 }

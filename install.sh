@@ -46,7 +46,7 @@ else
 fi
 
 echo -e "${GREEN}[3/3] Building native agent binary...${NC}"
-(cd "$INSTALL_DIR" && go build -ldflags="-s -w" -o "$INSTALL_DIR/bin/tertic-agent" cmd/agent/main.go)
+(cd "$INSTALL_DIR" && go build -ldflags="-s -w" -o "$INSTALL_DIR/bin/tertic-agent" ./cmd/agent)
 
 # Link binaries
 cp "$INSTALL_DIR/bin/tertic" "$HOME/.local/bin/tertic"
