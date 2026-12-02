@@ -15,8 +15,7 @@ import (
 func PromptToolPermission(reader *bufio.Reader, toolName string, args map[string]interface{}) (runtime.PermissionDecision, error) {
 	th := theme.Current()
 	preview := formatPermissionSummary(toolName, args)
-	fmt.Printf("\n%s%s[Permission Required]%s %s\n", th.Warning, th.Bold, th.Reset, preview)
-	fmt.Printf("%s[y] Allow once  [a] Always allow '%s' this session  [n] Deny:%s ", th.Muted, toolName, th.Reset)
+	fmt.Printf("\n%s%sAllow %s?%s %s[y]es / [a]lways / [n]o:%s ", th.Warning, th.Bold, preview, th.Reset, th.Muted, th.Reset)
 
 	line, err := reader.ReadString('\n')
 	if err != nil {
@@ -55,14 +54,14 @@ func AskUserInteractive(reader *bufio.Reader, question string, options []string)
 	fmt.Printf("\n%s%s? %s%s\n", th.Primary, th.Bold, question, th.Reset)
 	if len(options) > 0 {
 		opts := append([]string{}, options...)
-		opts = append(opts, "Other (type custom answer)")
-		idx := SelectInteractiveWithTheme("Choose an option (↑/↓ & Enter):", opts)
+		opts = append(opts, "Other...")
+		idx := SelectInteractiveWithTheme("Select:", opts)
 		if idx >= 0 && idx < len(options) {
 			return options[idx], nil
 		}
-		fmt.Printf("%sAnswer >%s ", th.Primary, th.Reset)
+		fmt.Printf("%s>%s ", th.Primary, th.Reset)
 	} else {
-		fmt.Printf("%sAnswer >%s ", th.Primary, th.Reset)
+		fmt.Printf("%s>%s ", th.Primary, th.Reset)
 	}
 
 	line, err := reader.ReadString('\n')

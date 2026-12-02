@@ -274,18 +274,18 @@ func handleInteractiveCommand(
 
 	case "/theme":
 		thOpts := []string{
-			"1) Dark (Default Cyan/Purple modern DevTools)",
-			"2) Light (High visibility for daylight)",
-			"3) Monochrome (Plain ASCII, no ANSI colors)",
-			"4) High Contrast (Bold accessible borders)",
+			"dark",
+			"light",
+			"monochrome",
+			"high-contrast",
 		}
-		tChoice := ui.SelectInteractiveWithTheme("Select Color Theme:", thOpts)
+		tChoice := ui.SelectInteractiveWithTheme("Theme:", thOpts)
 		themes := theme.AvailableThemes()
 		if tChoice >= 0 && tChoice < len(themes) {
 			theme.SetTheme(themes[tChoice])
 			runner.Settings.Theme = themes[tChoice]
 			_ = config.SaveGlobalSettings(runner.Settings)
-			fmt.Printf("%sTheme switched to: %s%s\n\n", theme.Current().Success, themes[tChoice], theme.Current().Reset)
+			fmt.Printf("%s✔%s theme: %s\n\n", theme.Current().Success, theme.Current().Reset, themes[tChoice])
 		}
 		return true, false
 
@@ -330,10 +330,10 @@ func handleInteractiveCommand(
 		verboseProcess = !verboseProcess
 		if verboseProcess {
 			runner.Settings.Verbosity = "high"
-			fmt.Printf("%s[Process Details: ON]%s Step-by-step tool output is visible.\n\n", th.Success, th.Reset)
+			fmt.Printf("%s✔%s verbose: on\n\n", th.Success, th.Reset)
 		} else {
 			runner.Settings.Verbosity = "normal"
-			fmt.Printf("%s[Process Details: OFF]%s Clean concise format active.\n\n", th.Warning, th.Reset)
+			fmt.Printf("%s✔%s verbose: off\n\n", th.Muted, th.Reset)
 		}
 		_ = config.SaveGlobalSettings(runner.Settings)
 		return true, false
@@ -627,24 +627,24 @@ func resumeSessionInteractive(cfg *AgentConfig, runner *runtime.Runner, onConfig
 func switchModelInteractive(cfg *AgentConfig) {
 	fmt.Println()
 	categoryOpts := []string{
-		"1) 🌐 Cloud Remote API Models (Google Gemini, OpenRouter - Privileged)",
-		"2) 📱 Local Offline Ollama Models (Downloaded on Device)",
-		"3) 🔑 Change / Enter API Key",
+		"Cloud Models (OpenRouter / Gemini)",
+		"Local Models (Ollama)",
+		"Set API Key",
 	}
 
-	catChoice := ui.SelectInteractiveWithTheme("What would you like to switch to? (Use ↑/↓ arrows & Enter):", categoryOpts)
+	catChoice := ui.SelectInteractiveWithTheme("Provider:", categoryOpts)
 
 	switch catChoice {
 	case 0:
 		cloudOpts := []string{
-			"OpenRouter: Nvidia Nemotron 3.5 Lightning (Free remote reasoning - Default)",
-			"OpenRouter: Google Gemma 4 31B (Free, Fast, Tool-Enabled)",
-			"OpenRouter: Google Gemma 4 26B (Free fast multimodal)",
-			"OpenRouter: InclusionAI Ling 3.2 Flash (Free ultra-fast)",
-			"Google Gemini 3.1 Flash-Lite (High speed, Free tier)",
-			"Google Gemini 3 Flash Preview (Reasoning & Full tools)",
+			"OpenRouter: Nvidia Nemotron 3.5 Lightning (free)",
+			"OpenRouter: Google Gemma 4 31B (free)",
+			"OpenRouter: Google Gemma 4 26B (free)",
+			"OpenRouter: InclusionAI Ling 3.2 Flash (free)",
+			"Google Gemini 3.1 Flash-Lite",
+			"Google Gemini 3 Flash Preview",
 		}
-		cIdx := ui.SelectInteractiveWithTheme("Select Cloud Model to Use:", cloudOpts)
+		cIdx := ui.SelectInteractiveWithTheme("Model:", cloudOpts)
 		switch cIdx {
 		case 0:
 			cfg.Provider = "openrouter"
@@ -681,27 +681,27 @@ func switchModelInteractive(cfg *AgentConfig) {
 			for _, m := range ollama.AvailableLocalModels {
 				opts = append(opts, fmt.Sprintf("%-22s [%-6s]", m.ID, m.Size))
 			}
-			idx := ui.SelectInteractiveWithTheme("Choose Model to Pull & Use (Use ↑/↓ arrows & Enter):", opts)
+			idx := ui.SelectInteractiveWithTheme("Download Model:", opts)
 			chosen := ollama.AvailableLocalModels[idx].ID
-			indicator := ui.NewIndicator("Pulling model: " + chosen)
+			indicator := ui.NewIndicator("Pulling " + chosen)
 			indicator.Start()
 			_ = exec.Command("ollama", "pull", chosen).Run()
-			indicator.StopSuccess(fmt.Sprintf("Model %s ready!", chosen))
+			indicator.StopSuccess(chosen)
 			cfg.Model = chosen
 		} else {
-			opts := append(models, "+ Download another model...")
-			idx := ui.SelectInteractiveWithTheme("Select Installed Model to Switch to (Use ↑/↓ arrows & Enter):", opts)
+			opts := append(models, "+ Download model...")
+			idx := ui.SelectInteractiveWithTheme("Local Model:", opts)
 			if idx == len(models) {
 				var newOpts []string
 				for _, m := range ollama.AvailableLocalModels {
 					newOpts = append(newOpts, fmt.Sprintf("%-22s [%-6s]", m.ID, m.Size))
 				}
-				newIdx := ui.SelectInteractiveWithTheme("Select Model to Download:", newOpts)
+				newIdx := ui.SelectInteractiveWithTheme("Download Model:", newOpts)
 				chosen := ollama.AvailableLocalModels[newIdx].ID
-				indicator := ui.NewIndicator("Pulling model: " + chosen)
+				indicator := ui.NewIndicator("Pulling " + chosen)
 				indicator.Start()
 				_ = exec.Command("ollama", "pull", chosen).Run()
-				indicator.StopSuccess(fmt.Sprintf("Model %s ready!", chosen))
+				indicator.StopSuccess(chosen)
 				cfg.Model = chosen
 			} else {
 				parts := strings.Fields(models[idx])
@@ -713,34 +713,34 @@ func switchModelInteractive(cfg *AgentConfig) {
 
 	default:
 		keyOpts := []string{
-			"Google Gemini API Key",
-			"OpenRouter API Key",
-			"Groq Cloud API Key (Free tier - ultra fast LPU)",
-			"Mistral AI API Key (Free tier / La Plateforme)",
+			"Google Gemini",
+			"OpenRouter",
+			"Groq",
+			"Mistral",
 		}
-		kIdx := ui.SelectInteractiveWithTheme("Which API Key do you want to provide?", keyOpts)
+		kIdx := ui.SelectInteractiveWithTheme("API Key Provider:", keyOpts)
 		reader := bufio.NewReader(os.Stdin)
 		switch kIdx {
 		case 0:
-			fmt.Print("\nEnter your Google Gemini API Key: ")
+			fmt.Print("Gemini API Key: ")
 			k, _ := reader.ReadString('\n')
 			cfg.APIKey = strings.TrimSpace(k)
 			cfg.Provider = "gemini"
 			cfg.Model = gemini.DefaultModel
 		case 1:
-			fmt.Print("\nEnter your OpenRouter API Key (sk-or-...): ")
+			fmt.Print("OpenRouter API Key: ")
 			k, _ := reader.ReadString('\n')
 			cfg.APIKey = strings.TrimSpace(k)
 			cfg.Provider = "openrouter"
 			cfg.Model = openrouter.DefaultModel
 		case 2:
-			fmt.Print("\nEnter your Groq API Key (gsk_...): ")
+			fmt.Print("Groq API Key: ")
 			k, _ := reader.ReadString('\n')
 			cfg.APIKey = strings.TrimSpace(k)
 			cfg.Provider = "groq"
 			cfg.Model = "llama-3.3-70b-versatile"
 		default:
-			fmt.Print("\nEnter your Mistral API Key: ")
+			fmt.Print("Mistral API Key: ")
 			k, _ := reader.ReadString('\n')
 			cfg.APIKey = strings.TrimSpace(k)
 			cfg.Provider = "mistral"
@@ -750,7 +750,5 @@ func switchModelInteractive(cfg *AgentConfig) {
 
 	saveConfigEnv(cfg)
 	th := theme.Current()
-	fmt.Printf("%s══════════════════════════════════════════════════════════%s\n", th.Success, th.Reset)
-	fmt.Printf("%sActive Mode:%s %s%s%s │ %sModel:%s %s%s%s\n", th.Bold, th.Reset, th.Warning, cfg.Provider, th.Reset, th.Bold, th.Reset, th.Primary, cfg.Model, th.Reset)
-	fmt.Printf("%s══════════════════════════════════════════════════════════%s\n\n", th.Success, th.Reset)
+	fmt.Printf("%s✔%s %s/%s\n\n", th.Success, th.Reset, cfg.Provider, cfg.Model)
 }

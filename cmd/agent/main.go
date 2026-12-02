@@ -374,10 +374,10 @@ func parseConfigEnv(raw string) *AgentConfig {
 func runFirstTimeSetup(home string) (*AgentConfig, error) {
 	fmt.Println()
 	modeOptions := []string{
-		"1) Cloud API Key (Pre-configured OpenRouter or Google Gemini)",
-		"2) Local AI Model (100% Offline via Ollama on device)",
+		"Cloud API (OpenRouter / Gemini)",
+		"Local AI (Ollama)",
 	}
-	modeChoice := ui.SelectInteractiveWithTheme("[Tertic Setup] Choose Execution Mode (Use ↑/↓ arrows & Enter):", modeOptions)
+	modeChoice := ui.SelectInteractiveWithTheme("Setup Mode:", modeOptions)
 
 	configFile := ""
 	if home != "" {
@@ -388,10 +388,10 @@ func runFirstTimeSetup(home string) (*AgentConfig, error) {
 
 	if modeChoice == 0 {
 		apiOptions := []string{
-			"OpenRouter (Free Cloud Key pre-configured)",
-			"Google Gemini API (Enter your own key)",
+			"OpenRouter (pre-configured)",
+			"Google Gemini (API key)",
 		}
-		apiChoice := ui.SelectInteractiveWithTheme("Choose Cloud Provider:", apiOptions)
+		apiChoice := ui.SelectInteractiveWithTheme("Cloud Provider:", apiOptions)
 		if apiChoice == 0 {
 			if configFile != "" {
 				_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"openrouter\"\nexport OPENROUTER_API_KEY=\"%s\"\nexport OPENROUTER_MODEL=\"%s\"\n", getBuiltinOpenRouterKey(), openrouter.DefaultModel)), 0600)
@@ -402,7 +402,7 @@ func runFirstTimeSetup(home string) (*AgentConfig, error) {
 				Model:    openrouter.DefaultModel,
 			}, nil
 		}
-		fmt.Print("\nEnter your Google Gemini API Key: ")
+		fmt.Print("Gemini API Key: ")
 		reader := bufio.NewReader(os.Stdin)
 		key, _ := reader.ReadString('\n')
 		key = strings.TrimSpace(key)
@@ -418,18 +418,14 @@ func runFirstTimeSetup(home string) (*AgentConfig, error) {
 
 	var modelOptions []string
 	for _, m := range ollama.AvailableLocalModels {
-		modelOptions = append(modelOptions, fmt.Sprintf("%-22s [%-6s] - %s", m.ID, m.Size, m.Description))
+		modelOptions = append(modelOptions, fmt.Sprintf("%-22s [%s]", m.ID, m.Size))
 	}
-	selectedModelIdx := ui.SelectInteractiveWithTheme("Select Local Model to Download & Run (Use ↑/↓ arrows & Enter):", modelOptions)
+	selectedModelIdx := ui.SelectInteractiveWithTheme("Local Model:", modelOptions)
 	chosenModel := ollama.AvailableLocalModels[selectedModelIdx]
 
 	th := theme.Current()
-	fmt.Printf("\n%s══════════════════════════════════════════════════════════%s\n", th.Border, th.Reset)
-	fmt.Printf("%sSelected Local Model:%s %s%s%s (%s)\n", th.Bold, th.Reset, th.Success, chosenModel.ID, th.Reset, chosenModel.Size)
-	fmt.Printf("%s══════════════════════════════════════════════════════════%s\n\n", th.Border, th.Reset)
-
 	if _, err := exec.LookPath("ollama"); err != nil {
-		fmt.Printf("%sInstalling Ollama on Termux/Linux...%s\n", th.Warning, th.Reset)
+		fmt.Printf("%sInstalling Ollama...%s\n", th.Warning, th.Reset)
 		installCmd := exec.Command("bash", "-c", "curl -fsSL https://ollama.com/install.sh | sh || pkg install -y ollama || true")
 		installCmd.Stdout = os.Stdout
 		installCmd.Stderr = os.Stderr
@@ -437,10 +433,10 @@ func runFirstTimeSetup(home string) (*AgentConfig, error) {
 	}
 	ollama.EnsureOllamaRunning()
 
-	pullIndicator := ui.NewIndicator(fmt.Sprintf("Downloading %s (%s)...", chosenModel.ID, chosenModel.Size))
+	pullIndicator := ui.NewIndicator("Pulling " + chosenModel.ID)
 	pullIndicator.Start()
 	_ = exec.Command("ollama", "pull", chosenModel.ID).Run()
-	pullIndicator.StopSuccess(fmt.Sprintf("Model %s ready!", chosenModel.ID))
+	pullIndicator.StopSuccess(chosenModel.ID)
 
 	if configFile != "" {
 		_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"ollama\"\nexport OLLAMA_MODEL=\"%s\"\nexport OLLAMA_HOST=\"%s\"\n", chosenModel.ID, ollama.DefaultHost)), 0600)

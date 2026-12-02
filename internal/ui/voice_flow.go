@@ -26,20 +26,12 @@ type VoiceSessionResult struct {
 func StartVoiceInputFlow(ctx context.Context, reader *bufio.Reader, voiceMgr *voice.Manager) VoiceSessionResult {
 	th := theme.Current()
 
-	fmt.Printf("\n%s%s╔════════════════════════════════════════════════════════════════╗%s\n", th.Border, th.Bold, th.Reset)
-	fmt.Printf("%s║                   TERTIC VOICE MODE                            ║%s\n", th.RecordColor, th.Reset)
-	fmt.Printf("%s╚════════════════════════════════════════════════════════════════╝%s\n\n", th.Border, th.Reset)
+	fmt.Printf("\n%s%sVoice Mode%s\n", th.RecordColor, th.Bold, th.Reset)
 
 	activeEng := voiceMgr.ActiveEngine()
 	if activeEng == nil {
-		fmt.Printf("%s%s[Notice] No active speech-recognition engine detected.%s\n", th.Warning, th.Bold, th.Reset)
-		fmt.Println("To enable speech on Termux Android:")
-		fmt.Println("  1. pkg install termux-api")
-		fmt.Println("  2. Install Termux:API app from F-Droid")
-		fmt.Println("  3. Grant Microphone permission in Android settings")
-		fmt.Println()
-		fmt.Printf("%sFalling back to manual instruction prompt below:%s\n", th.Muted, th.Reset)
-		fmt.Printf("%sType instruction (or type 'cancel' / 'exit' / /text to return):%s ", th.Primary, th.Reset)
+		fmt.Printf("%sNo speech engine detected (install termux-api or set GEMINI_API_KEY).%s\n", th.Warning, th.Reset)
+		fmt.Printf("%sType prompt (or 'cancel' / /text):%s ", th.Muted, th.Reset)
 		text, _ := reader.ReadString('\n')
 		text = strings.TrimSpace(text)
 		lowText := strings.ToLower(text)
@@ -50,8 +42,7 @@ func StartVoiceInputFlow(ctx context.Context, reader *bufio.Reader, voiceMgr *vo
 	}
 
 	for {
-		fmt.Printf("%sEngine:%s %s%s%s\n", th.Bold, th.Reset, th.Primary, activeEng.Name(), th.Reset)
-		fmt.Printf("%sOptions:%s Press [ENTER] to start recording (or type 'cancel', 'exit', '/text' to return to keyboard mode): ", th.Muted, th.Reset)
+		fmt.Printf("%s%s%s · [Enter] record · 'cancel' /text: ", th.Muted, activeEng.Name(), th.Reset)
 		initInput, _ := reader.ReadString('\n')
 		initTrimmed := strings.ToLower(strings.TrimSpace(initInput))
 		if initTrimmed == "cancel" || initTrimmed == "exit" || initTrimmed == "/exit" || initTrimmed == "/text" || initTrimmed == "text" || initTrimmed == "q" || initTrimmed == "cancle" {
@@ -190,46 +181,34 @@ func StartVoiceInputFlow(ctx context.Context, reader *bufio.Reader, voiceMgr *vo
 }
 
 func reviewAndSubmit(reader *bufio.Reader, th theme.Theme, transcribed string) VoiceSessionResult {
-	// Transcription Review Box
-	fmt.Printf("\n%s──────────────── TRANSCRIPTION ────────────────%s\n", th.Border, th.Reset)
-	fmt.Printf(" %s%s\"%s\"%s\n", th.Bold, th.Text, transcribed, th.Reset)
-	fmt.Printf("%s────────────────────────────────────────────────%s\n\n", th.Border, th.Reset)
+	fmt.Printf("\n%s\"%s\"%s\n\n", th.Text, transcribed, th.Reset)
 
 	reviewOpts := []string{
-		"1) Submit instruction to Tertic agent (Enter)",
-		"2) Edit transcription using keyboard",
-		"3) Record again",
-		"4) Cancel and return to Text Mode",
+		"Submit",
+		"Edit",
+		"Record again",
+		"Cancel (return to text mode)",
 	}
 
-	choice := SelectInteractiveWithTheme("Choose Action for Transcribed Instruction:", reviewOpts)
+	choice := SelectInteractiveWithTheme("Transcription:", reviewOpts)
 
 	switch choice {
 	case 0:
-		// Submit directly
-		fmt.Printf("%s✔ Instruction approved & submitted to Tertic.%s\n\n", th.Success, th.Reset)
 		return VoiceSessionResult{Text: transcribed, Submitted: true}
 
 	case 1:
-		// Edit transcription
-		fmt.Printf("\n%sEdit your instruction below (press Enter to confirm):%s\n", th.Primary, th.Reset)
-		fmt.Printf("%sOriginal:%s %s\n", th.Muted, th.Reset, transcribed)
-		fmt.Printf("%sEdited >%s ", th.Primary, th.Reset)
+		fmt.Printf("%s> %s", th.Primary, th.Reset)
 		edited, _ := reader.ReadString('\n')
 		edited = strings.TrimSpace(edited)
 		if edited == "" {
 			edited = transcribed
 		}
-		fmt.Printf("%s✔ Instruction updated & submitted.%s\n\n", th.Success, th.Reset)
 		return VoiceSessionResult{Text: edited, Submitted: true}
 
 	case 2:
-		// Record again
 		return VoiceSessionResult{Cancelled: true, Text: "__RECORD_AGAIN__"}
 
 	default:
-		// Cancel and exit voice mode
-		fmt.Printf("%s[Exiting Voice Mode → returning to Text Mode]%s\n\n", th.Success, th.Reset)
 		return VoiceSessionResult{Cancelled: true, ExitMode: true}
 	}
 }

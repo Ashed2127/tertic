@@ -14,81 +14,38 @@ func RenderBanner(version, provider, modelName, workDir string, inputMode voice.
 	RenderBannerWithMode(version, provider, modelName, workDir, inputMode, "auto", true)
 }
 
-// RenderBannerWithMode renders the Tertic header including active execution mode and optional tip.
+// RenderBannerWithMode renders a clean, compact agy-style header.
 func RenderBannerWithMode(version, provider, modelName, workDir string, inputMode voice.InputMode, execMode string, showTips bool) {
 	th := theme.Current()
-	width := GetTerminalWidth()
-	if width > 78 {
-		width = 78
-	}
-	if width < 40 {
-		width = 40
-	}
 
-	divLine := strings.Repeat("─", width)
-
-	// Clean micro ASCII logo with gradient/accent
-	logo := `  ████████╗███████╗██████╗ ████████╗██╗ ██████╗
-  ╚══██╔══╝██╔════╝██╔══██╗╚══██╔══╝██║██╔════╝
-     ██║   █████╗  ██████╔╝   ██║   ██║██║     
-     ██║   ██╔══╝  ██╔══██╗   ██║   ██║██║     
-     ██║   ███████╗██║  ██║   ██║   ██║╚██████╗
-     ╚═╝   ╚══════╝╚═╝  ╚═╝   ╚═╝   ╚═╝ ╚═════╝`
-
-	// On narrow mobile screens (<50 cols), use ultra-compact logo
-	if width < 54 {
-		logo = "  TERTIC // Autonomous AI Coding Agent"
-	}
-
-	fmt.Printf("\n%s%s%s%s\n", th.Primary, th.Bold, logo, th.Reset)
-	fmt.Printf("%s%s%s\n", th.Border, divLine, th.Reset)
-
-	// Session Info Grid
-	modeBadge := strings.ToUpper(string(inputMode))
-	if inputMode == voice.ModeVoice {
-		modeBadge = fmt.Sprintf("%s%s[VOICE ACTIVE]%s", th.RecordColor, th.Bold, th.Reset)
-	} else if inputMode == voice.ModeHybrid {
-		modeBadge = fmt.Sprintf("%s%s[HYBRID (VOICE+TEXT)]%s", th.Secondary, th.Bold, th.Reset)
-	} else {
-		modeBadge = fmt.Sprintf("%s%s[TEXT]%s", th.Primary, th.Bold, th.Reset)
-	}
-
-	execBadge := strings.ToUpper(execMode)
+	execBadge := strings.ToLower(execMode)
 	if execBadge == "" {
-		execBadge = "AUTO"
+		execBadge = "auto"
 	}
 
 	shortDir := workDir
-	if len(shortDir) > 28 {
-		shortDir = "..." + shortDir[len(shortDir)-25:]
+	if len(shortDir) > 36 {
+		shortDir = "..." + shortDir[len(shortDir)-33:]
 	}
 
-	fmt.Printf(" %sModel:%s %s%-18s%s │ %sProvider:%s %s%-12s%s\n",
-		th.Bold, th.Reset, th.Primary, modelName, th.Reset,
-		th.Bold, th.Reset, th.Secondary, provider, th.Reset)
-	fmt.Printf(" %sWorkspace:%s %-14s │ %sMode:%s %s[%s]%s │ %sInput:%s %s\n",
-		th.Muted, th.Reset, shortDir,
-		th.Muted, th.Reset, th.Success, execBadge, th.Reset,
-		th.Muted, th.Reset, modeBadge)
-	fmt.Printf(" %sCommands:%s %s/help%s, %s/plan%s, %s/goal%s, %s/model%s, %s/resume%s, %s/exit%s\n",
-		th.Muted, th.Reset,
-		th.Primary, th.Reset,
-		th.Primary, th.Reset,
-		th.Primary, th.Reset,
-		th.Primary, th.Reset,
-		th.Primary, th.Reset,
-		th.Muted, th.Reset)
-	if showTips {
-		fmt.Printf(" %sTip:%s Type / for commands, @file to attach a file, or !<cmd> to run bash.\n", th.Muted, th.Reset)
+	modeExtra := ""
+	if inputMode == voice.ModeVoice {
+		modeExtra = fmt.Sprintf(" · %svoice%s", th.RecordColor, th.Reset)
+	} else if inputMode == voice.ModeHybrid {
+		modeExtra = fmt.Sprintf(" · %shybrid%s", th.Secondary, th.Reset)
 	}
 
-	fmt.Printf("%s%s%s\n\n", th.Border, divLine, th.Reset)
+	fmt.Printf("\n%s%stertic%s %s%s · %s/%s · %s%s%s\n",
+		th.Primary, th.Bold, th.Reset,
+		th.Muted, version, provider, modelName,
+		th.Success, execBadge, th.Reset)
+	fmt.Printf("%s%s · /help%s%s\n\n", th.Muted, shortDir, th.Reset, modeExtra)
 }
 
-// RenderHelp prints a modern categorized help table
+// RenderHelp prints a compact categorized help reference
 func RenderHelp() {
 	th := theme.Current()
-	fmt.Printf("\n%s%sTertic Interactive Command Reference:%s\n\n", th.Bold, th.Primary, th.Reset)
+	fmt.Println()
 
 	categories := []commands.Category{
 		commands.CategoryGeneral,

@@ -278,7 +278,7 @@ func FormatActionHumanReadable(toolName string, args map[string]interface{}) str
 	}
 }
 
-// FormatToolOutput formats tool results cleanly for mobile screens, collapsing long outputs
+// FormatToolOutput formats tool results cleanly, collapsing long outputs unless verbose mode is on
 func FormatToolOutput(toolName string, output string, verbose bool) string {
 	th := theme.Current()
 	lines := strings.Split(strings.TrimRight(output, "\r\n"), "\n")
@@ -286,9 +286,17 @@ func FormatToolOutput(toolName string, output string, verbose bool) string {
 		return ""
 	}
 
-	maxLines := 4
+	maxLines := 3
 	if verbose {
 		maxLines = 15
+	}
+
+	maxW := GetTerminalWidth() - 5
+	if maxW < 20 {
+		maxW = 20
+	}
+	if maxW > 100 {
+		maxW = 100
 	}
 
 	var sb strings.Builder
@@ -300,15 +308,12 @@ func FormatToolOutput(toolName string, output string, verbose bool) string {
 	}
 
 	for i := 0; i < limit; i++ {
-		line := lines[i]
-		if len(line) > 80 {
-			line = line[:77] + "..."
-		}
+		line := TruncatePlain(lines[i], maxW)
 		sb.WriteString(fmt.Sprintf("  %s│%s %s\n", th.Border, th.Reset, line))
 	}
 
 	if truncated {
-		sb.WriteString(fmt.Sprintf("  %s│ ... (+%d more lines collapsed, use /verbose to view)%s\n", th.Muted, len(lines)-maxLines, th.Reset))
+		sb.WriteString(fmt.Sprintf("  %s│ +%d lines%s\n", th.Muted, len(lines)-maxLines, th.Reset))
 	}
 
 	return sb.String()

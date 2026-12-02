@@ -349,7 +349,7 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 
 func buildSlashMenuLines(matches []commands.Command, selectedIndex, termWidth, termHeight, cursorRow int, th theme.Theme) []string {
 	maxItems := 8
-	availForItems := termHeight - 6 - cursorRow
+	availForItems := termHeight - 3 - cursorRow
 	if availForItems < 2 {
 		availForItems = 2
 	}
@@ -370,8 +370,6 @@ func buildSlashMenuLines(matches []commands.Command, selectedIndex, termWidth, t
 	}
 
 	var menuLines []string
-	menuLines = append(menuLines, fmt.Sprintf("  %s%sCOMMANDS%s", th.Bold, th.Border, th.Reset))
-
 	nameColW := 13
 	prefixW := 2 + 1 + nameColW + 1 // "  " + " " + name + " "
 	maxDescLen := termWidth - prefixW - 4
@@ -390,12 +388,6 @@ func buildSlashMenuLines(matches []commands.Command, selectedIndex, termWidth, t
 		}
 	}
 
-	footerText := "↑↓ Navigate  TAB Complete  ENTER Select  ESC Close"
-	if termWidth < 58 {
-		footerText = "↑↓ Nav  TAB Fill  ENTER Run  ESC"
-	}
-	footerText = TruncatePlain(footerText, termWidth-4)
-	menuLines = append(menuLines, fmt.Sprintf("  %s%s%s", th.Muted, footerText, th.Reset))
 	return menuLines
 }
 
