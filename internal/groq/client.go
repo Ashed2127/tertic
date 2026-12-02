@@ -6,20 +6,30 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Ashed2127/tertic/internal/openrouter"
 )
 
 const (
-	DefaultModel = "llama-3.3-70b-versatile"
+	DefaultModel = "openai/gpt-oss-120b"
 	APIBaseURL   = "https://api.groq.com/openai/v1/chat/completions"
 )
 
-// Client handles requests to Groq Cloud (Free tier)
+// FallbackModels rotates across Groq free-tier models when one hits per-model TPM/TPD limits.
+var FallbackModels = []string{
+	"openai/gpt-oss-120b",
+	"openai/gpt-oss-20b",
+	"llama-3.3-70b-versatile",
+	"qwen/qwen3-32b",
+}
+
+// Client handles requests to Groq Cloud (Free tier, no credit card required)
 type Client struct {
 	APIKey     string
 	Model      string
+	BaseURL    string
 	HTTPClient *http.Client
 }
 
@@ -28,8 +38,9 @@ func NewClient(apiKey string, model string) *Client {
 		model = DefaultModel
 	}
 	return &Client{
-		APIKey: apiKey,
-		Model:  model,
+		APIKey:  apiKey,
+		Model:   model,
+		BaseURL: APIBaseURL,
 		HTTPClient: &http.Client{
 			Timeout: 120 * time.Second,
 		},
@@ -37,44 +48,78 @@ func NewClient(apiKey string, model string) *Client {
 }
 
 func (c *Client) Chat(req openrouter.ChatCompletionRequest) (*openrouter.ChatCompletionResponse, error) {
-	req.Model = c.Model
-
-	reqBytes, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	candidates := []string{c.Model}
+	for _, m := range FallbackModels {
+		if m != c.Model {
+			candidates = append(candidates, m)
+		}
 	}
 
-	httpReq, err := http.NewRequest("POST", APIBaseURL, bytes.NewBuffer(reqBytes))
-	if err != nil {
-		return nil, fmt.Errorf("failed to build http request: %w", err)
+	url := c.BaseURL
+	if url == "" {
+		url = APIBaseURL
 	}
 
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	var lastErr error
+	for idx, modelToTry := range candidates {
+		req.Model = modelToTry
 
-	resp, err := c.HTTPClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("groq http request failed: %w", err)
+		reqBytes, err := json.Marshal(req)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal request: %w", err)
+		}
+
+		httpReq, err := http.NewRequest("POST", url, bytes.NewBuffer(reqBytes))
+		if err != nil {
+			return nil, fmt.Errorf("failed to build http request: %w", err)
+		}
+
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+
+		resp, err := c.HTTPClient.Do(httpReq)
+		if err != nil {
+			lastErr = fmt.Errorf("groq http request failed: %w", err)
+			continue
+		}
+
+		bodyBytes, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			lastErr = fmt.Errorf("failed to read groq response body: %w", err)
+			continue
+		}
+
+		var chatResp openrouter.ChatCompletionResponse
+		if err := json.Unmarshal(bodyBytes, &chatResp); err != nil {
+			lastErr = fmt.Errorf("failed to parse groq response (HTTP %d): %w", resp.StatusCode, err)
+			continue
+		}
+
+		if chatResp.Error != nil {
+			lastErr = fmt.Errorf("Groq API error: %s (code %d)", chatResp.Error.Message, chatResp.Error.Code)
+			low := strings.ToLower(chatResp.Error.Message)
+			if (resp.StatusCode == 429 || resp.StatusCode == 404 || chatResp.Error.Code == 429 || strings.Contains(low, "rate") || strings.Contains(low, "limit")) && idx < len(candidates)-1 {
+				continue
+			}
+			return nil, lastErr
+		}
+
+		if resp.StatusCode >= 400 {
+			lastErr = fmt.Errorf("Groq API HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+			if (resp.StatusCode == 429 || resp.StatusCode == 404 || resp.StatusCode >= 500) && idx < len(candidates)-1 {
+				continue
+			}
+			return nil, lastErr
+		}
+
+		if len(chatResp.Choices) == 0 {
+			lastErr = fmt.Errorf("no choices returned from Groq API")
+			continue
+		}
+
+		return &chatResp, nil
 	}
-	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read groq response body: %w", err)
-	}
-
-	var chatResp openrouter.ChatCompletionResponse
-	if err := json.Unmarshal(bodyBytes, &chatResp); err != nil {
-		return nil, fmt.Errorf("failed to parse groq response: %w, raw: %s", err, string(bodyBytes))
-	}
-
-	if chatResp.Error != nil {
-		return nil, fmt.Errorf("Groq API error: %s (code %d)", chatResp.Error.Message, chatResp.Error.Code)
-	}
-
-	if len(chatResp.Choices) == 0 {
-		return nil, fmt.Errorf("no choices returned from Groq API")
-	}
-
-	return &chatResp, nil
+	return nil, lastErr
 }

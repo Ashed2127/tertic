@@ -638,8 +638,8 @@ func switchModelInteractive(cfg *AgentConfig) {
 	switch catChoice {
 	case 0:
 		cloudOpts := []string{
-			"OpenAI Free: gpt-oss-120b (Keyless)",
-			"OpenAI Free: gpt-oss-20b (Keyless)",
+			"Groq Free: openai/gpt-oss-120b (free key)",
+			"NVIDIA NIM Free: openai/gpt-oss-120b (free key)",
 			"OpenRouter: Nvidia Nemotron 3.5 Lightning (free)",
 			"OpenRouter: Google Gemma 4 31B (free)",
 			"OpenRouter: Google Gemma 4 26B (free)",
@@ -649,13 +649,24 @@ func switchModelInteractive(cfg *AgentConfig) {
 		cIdx := ui.SelectInteractiveWithTheme("Model:", cloudOpts)
 		switch cIdx {
 		case 0:
-			cfg.Provider = "openai-free"
-			cfg.Model = openai.DefaultFreeModel
-			cfg.APIKey = ""
+			cfg.Provider = "groq"
+			cfg.Model = "openai/gpt-oss-120b"
+			cfg.APIKey = envKeyForProvider("groq")
+			if cfg.APIKey == "" {
+				fmt.Print("Groq API Key (free at console.groq.com): ")
+				k, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				cfg.APIKey = strings.TrimSpace(k)
+			}
 		case 1:
-			cfg.Provider = "openai-free"
-			cfg.Model = "gpt-oss-20b"
-			cfg.APIKey = ""
+			cfg.Provider = "nvidia"
+			cfg.Model = openai.DefaultNIMModel
+			cfg.Host = openai.NvidiaNIMBaseURL
+			cfg.APIKey = envKeyForProvider("nvidia")
+			if cfg.APIKey == "" {
+				fmt.Print("NVIDIA NIM API Key (free at build.nvidia.com): ")
+				k, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				cfg.APIKey = strings.TrimSpace(k)
+			}
 		case 2:
 			cfg.Provider = "openrouter"
 			cfg.Model = "nvidia/nemotron-3.5-lightning:free"
@@ -721,6 +732,7 @@ func switchModelInteractive(cfg *AgentConfig) {
 	default:
 		keyOpts := []string{
 			"Groq Free Tier (openai/gpt-oss-120b)",
+			"NVIDIA NIM Free (openai/gpt-oss-120b)",
 			"OpenAI-Compatible (Custom URL + Key)",
 			"Google Gemini",
 			"OpenRouter",
@@ -730,12 +742,19 @@ func switchModelInteractive(cfg *AgentConfig) {
 		reader := bufio.NewReader(os.Stdin)
 		switch kIdx {
 		case 0:
-			fmt.Print("Groq API Key: ")
+			fmt.Print("Groq API Key (console.groq.com): ")
 			k, _ := reader.ReadString('\n')
 			cfg.APIKey = strings.TrimSpace(k)
 			cfg.Provider = "groq"
 			cfg.Model = "openai/gpt-oss-120b"
 		case 1:
+			fmt.Print("NVIDIA NIM API Key (build.nvidia.com): ")
+			k, _ := reader.ReadString('\n')
+			cfg.APIKey = strings.TrimSpace(k)
+			cfg.Provider = "nvidia"
+			cfg.Model = openai.DefaultNIMModel
+			cfg.Host = openai.NvidiaNIMBaseURL
+		case 2:
 			fmt.Print("Base URL (blank for api.openai.com/v1): ")
 			base, _ := reader.ReadString('\n')
 			cfg.Host = strings.TrimSpace(base)
@@ -750,13 +769,13 @@ func switchModelInteractive(cfg *AgentConfig) {
 			}
 			cfg.Provider = "openai"
 			cfg.Model = m
-		case 2:
+		case 3:
 			fmt.Print("Gemini API Key: ")
 			k, _ := reader.ReadString('\n')
 			cfg.APIKey = strings.TrimSpace(k)
 			cfg.Provider = "gemini"
 			cfg.Model = gemini.DefaultModel
-		case 3:
+		case 4:
 			fmt.Print("OpenRouter API Key: ")
 			k, _ := reader.ReadString('\n')
 			cfg.APIKey = strings.TrimSpace(k)

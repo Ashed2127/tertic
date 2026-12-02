@@ -265,10 +265,24 @@ func resolveConfig(nonInteractive bool, settings config.Settings) (*AgentConfig,
 		}
 		return &AgentConfig{Provider: "openrouter", APIKey: strings.TrimSpace(key), Model: m}, nil
 	}
+	if key := os.Getenv("NVIDIA_API_KEY"); strings.TrimSpace(key) != "" {
+		m := os.Getenv("NVIDIA_MODEL")
+		if m == "" {
+			m = openai.DefaultNIMModel
+		}
+		return &AgentConfig{Provider: "nvidia", APIKey: strings.TrimSpace(key), Model: m, Host: openai.NvidiaNIMBaseURL}, nil
+	}
+	if key := os.Getenv("NV_API_KEY"); strings.TrimSpace(key) != "" {
+		m := os.Getenv("NVIDIA_MODEL")
+		if m == "" {
+			m = openai.DefaultNIMModel
+		}
+		return &AgentConfig{Provider: "nvidia", APIKey: strings.TrimSpace(key), Model: m, Host: openai.NvidiaNIMBaseURL}, nil
+	}
 	if key := os.Getenv("GROQ_API_KEY"); strings.TrimSpace(key) != "" {
 		m := os.Getenv("GROQ_MODEL")
 		if m == "" {
-			m = "llama-3.3-70b-versatile"
+			m = "openai/gpt-oss-120b"
 		}
 		return &AgentConfig{Provider: "groq", APIKey: strings.TrimSpace(key), Model: m}, nil
 	}
@@ -324,11 +338,12 @@ func resolveConfig(nonInteractive bool, settings config.Settings) (*AgentConfig,
 		return &AgentConfig{Provider: "openrouter", APIKey: getBuiltinOpenRouterKey(), Model: m}, nil
 	}
 
-	// In non-interactive / piped mode, default to keyless free OpenAI gpt-oss-120b
+	// In non-interactive / piped mode without an explicit key, fall back to built-in OpenRouter
 	if nonInteractive || !ui.IsInteractiveTTY() {
 		return &AgentConfig{
-			Provider: "openai-free",
-			Model:    openai.DefaultFreeModel,
+			Provider: "openrouter",
+			APIKey:   getBuiltinOpenRouterKey(),
+			Model:    openrouter.DefaultModel,
 		}, nil
 	}
 
@@ -336,7 +351,7 @@ func resolveConfig(nonInteractive bool, settings config.Settings) (*AgentConfig,
 }
 
 func parseConfigEnv(raw string) *AgentConfig {
-	var orKey, gemKey, groqKey, misKey, ovhKey, oaiKey, oaiBase, orModel, gemModel, groqModel, misModel, ovhModel, oaiModel, olModel, olHost, savedProvider string
+	var orKey, gemKey, groqKey, misKey, nvKey, ovhKey, oaiKey, oaiBase, orModel, gemModel, groqModel, misModel, nvModel, ovhModel, oaiModel, olModel, olHost, savedProvider string
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		trimVal := func(prefix string) string {
@@ -345,6 +360,10 @@ func parseConfigEnv(raw string) *AgentConfig {
 		switch {
 		case strings.HasPrefix(line, "export TERTIC_PROVIDER="):
 			savedProvider = trimVal("export TERTIC_PROVIDER=")
+		case strings.HasPrefix(line, "export NVIDIA_API_KEY="):
+			nvKey = trimVal("export NVIDIA_API_KEY=")
+		case strings.HasPrefix(line, "export NVIDIA_MODEL="):
+			nvModel = trimVal("export NVIDIA_MODEL=")
 		case strings.HasPrefix(line, "export OVH_AI_API_KEY="):
 			ovhKey = trimVal("export OVH_AI_API_KEY=")
 		case strings.HasPrefix(line, "export OVH_AI_MODEL="):
@@ -379,6 +398,13 @@ func parseConfigEnv(raw string) *AgentConfig {
 	}
 
 	switch savedProvider {
+	case "nvidia":
+		if nvKey != "" {
+			if nvModel == "" {
+				nvModel = openai.DefaultNIMModel
+			}
+			return &AgentConfig{Provider: "nvidia", APIKey: nvKey, Model: nvModel, Host: openai.NvidiaNIMBaseURL}
+		}
 	case "openai-free", "ovh":
 		if ovhModel == "" {
 			ovhModel = openai.DefaultFreeModel
@@ -448,42 +474,37 @@ func runFirstTimeSetup(home string) (*AgentConfig, error) {
 
 	if modeChoice == 0 {
 		apiOptions := []string{
-			"OpenAI Free (gpt-oss-120b · Keyless)",
+			"Groq Free Tier (openai/gpt-oss-120b · console.groq.com)",
+			"NVIDIA NIM Free (openai/gpt-oss-120b · build.nvidia.com)",
+			"Google Gemini Free (aistudio.google.com)",
 			"OpenRouter (pre-configured)",
-			"Google Gemini (API key)",
 		}
-		apiChoice := ui.SelectInteractiveWithTheme("Cloud Provider:", apiOptions)
-		if apiChoice == 0 {
-			if configFile != "" {
-				_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"openai-free\"\nexport OVH_AI_MODEL=\"%s\"\n", openai.DefaultFreeModel)), 0600)
-			}
-			return &AgentConfig{
-				Provider: "openai-free",
-				Model:    openai.DefaultFreeModel,
-			}, nil
-		}
-		if apiChoice == 1 {
-			if configFile != "" {
-				_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"openrouter\"\nexport OPENROUTER_API_KEY=\"%s\"\nexport OPENROUTER_MODEL=\"%s\"\n", getBuiltinOpenRouterKey(), openrouter.DefaultModel)), 0600)
-			}
-			return &AgentConfig{
-				Provider: "openrouter",
-				APIKey:   getBuiltinOpenRouterKey(),
-				Model:    openrouter.DefaultModel,
-			}, nil
-		}
-		fmt.Print("Gemini API Key: ")
+		apiChoice := ui.SelectInteractiveWithTheme("Cloud Provider (no credit card):", apiOptions)
 		reader := bufio.NewReader(os.Stdin)
-		key, _ := reader.ReadString('\n')
-		key = strings.TrimSpace(key)
-		if configFile != "" {
-			_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"gemini\"\nexport GEMINI_API_KEY=\"%s\"\nexport GEMINI_MODEL=\"%s\"\n", key, gemini.DefaultModel)), 0600)
+		switch apiChoice {
+		case 0:
+			fmt.Print("Groq API Key (free at console.groq.com): ")
+			key, _ := reader.ReadString('\n')
+			cfg := &AgentConfig{Provider: "groq", APIKey: strings.TrimSpace(key), Model: "openai/gpt-oss-120b"}
+			saveConfigEnv(cfg)
+			return cfg, nil
+		case 1:
+			fmt.Print("NVIDIA NIM API Key (free at build.nvidia.com): ")
+			key, _ := reader.ReadString('\n')
+			cfg := &AgentConfig{Provider: "nvidia", APIKey: strings.TrimSpace(key), Model: openai.DefaultNIMModel, Host: openai.NvidiaNIMBaseURL}
+			saveConfigEnv(cfg)
+			return cfg, nil
+		case 2:
+			fmt.Print("Gemini API Key (free at aistudio.google.com): ")
+			key, _ := reader.ReadString('\n')
+			cfg := &AgentConfig{Provider: "gemini", APIKey: strings.TrimSpace(key), Model: gemini.DefaultModel}
+			saveConfigEnv(cfg)
+			return cfg, nil
+		default:
+			cfg := &AgentConfig{Provider: "openrouter", APIKey: getBuiltinOpenRouterKey(), Model: openrouter.DefaultModel}
+			saveConfigEnv(cfg)
+			return cfg, nil
 		}
-		return &AgentConfig{
-			Provider: "gemini",
-			APIKey:   key,
-			Model:    gemini.DefaultModel,
-		}, nil
 	}
 
 	var modelOptions []string
@@ -523,6 +544,8 @@ func saveConfigEnv(cfg *AgentConfig) {
 	_ = os.MkdirAll(terticDir, 0755)
 	configFile := filepath.Join(terticDir, "config.env")
 	switch cfg.Provider {
+	case "nvidia":
+		_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"nvidia\"\nexport NVIDIA_API_KEY=\"%s\"\nexport NVIDIA_MODEL=\"%s\"\n", cfg.APIKey, cfg.Model)), 0600)
 	case "openai-free", "ovh":
 		_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"openai-free\"\nexport OVH_AI_API_KEY=\"%s\"\nexport OVH_AI_MODEL=\"%s\"\n", cfg.APIKey, cfg.Model)), 0600)
 	case "openai":
@@ -542,6 +565,11 @@ func saveConfigEnv(cfg *AgentConfig) {
 
 func envKeyForProvider(provider string) string {
 	switch provider {
+	case "nvidia":
+		if k := strings.TrimSpace(os.Getenv("NVIDIA_API_KEY")); k != "" {
+			return k
+		}
+		return strings.TrimSpace(os.Getenv("NV_API_KEY"))
 	case "openai-free", "ovh":
 		return strings.TrimSpace(os.Getenv("OVH_AI_API_KEY"))
 	case "openai":
@@ -578,6 +606,8 @@ func envHostForProvider(provider string) string {
 
 func defaultModelForProvider(provider string) string {
 	switch provider {
+	case "nvidia":
+		return openai.DefaultNIMModel
 	case "openai-free", "ovh":
 		return openai.DefaultFreeModel
 	case "openai":
@@ -599,6 +629,8 @@ func defaultModelForProvider(provider string) string {
 
 func buildProvider(cfg *AgentConfig) model.Provider {
 	switch cfg.Provider {
+	case "nvidia":
+		return model.NewNvidiaProvider(cfg.APIKey, cfg.Model)
 	case "openai-free", "ovh":
 		return model.NewOpenAIFreeProvider(cfg.APIKey, cfg.Model)
 	case "openai":

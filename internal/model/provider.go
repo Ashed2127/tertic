@@ -157,6 +157,20 @@ func NewOpenAIFreeProvider(apiKey, model string) *OpenAIFreeProvider {
 	}
 }
 
+// NewNvidiaProvider wraps NVIDIA NIM's free OpenAI-compatible endpoint (build.nvidia.com).
+func NewNvidiaProvider(apiKey, model string) *OpenAIProvider {
+	if model == "" {
+		model = openai.DefaultNIMModel
+	}
+	return &OpenAIProvider{
+		openAICompatProvider: &openAICompatProvider{
+			providerName: "nvidia",
+			model:        model,
+			backend:      openai.NewClient(openai.NvidiaNIMBaseURL, apiKey, model),
+		},
+	}
+}
+
 // OpenAIProvider wraps OpenAI or any custom OpenAI-compatible API endpoint.
 type OpenAIProvider struct{ *openAICompatProvider }
 

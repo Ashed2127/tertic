@@ -13,10 +13,12 @@ import (
 )
 
 const (
-	// FreeKeylessBaseURL is OVHcloud AI Endpoints' permanent keyless OpenAI-compatible gateway.
+	// FreeKeylessBaseURL is OVHcloud AI Endpoints' anonymous gateway (strictly rate-limited without key).
 	FreeKeylessBaseURL = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
+	NvidiaNIMBaseURL   = "https://integrate.api.nvidia.com/v1/chat/completions"
 	DefaultOpenAIBase  = "https://api.openai.com/v1/chat/completions"
 	DefaultFreeModel   = "gpt-oss-120b"
+	DefaultNIMModel    = "openai/gpt-oss-120b"
 	DefaultOpenAIModel = "gpt-4o-mini"
 )
 
