@@ -477,7 +477,7 @@ func resolveGeminiKey() string {
 
 func transcribeWithGemini(ctx context.Context, apiKey string, b64Audio string) (string, error) {
 	// Use current Gemini models that support multimodal audio
-	supportedModels := []string{"gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"}
+	supportedModels := []string{"gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"}
 
 	var lastErr error
 	for _, m := range supportedModels {

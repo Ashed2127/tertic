@@ -644,7 +644,8 @@ func switchModelInteractive(cfg *AgentConfig) {
 			"OpenRouter: Google Gemma 4 31B (free)",
 			"OpenRouter: Google Gemma 4 26B (free)",
 			"Google Gemini 3.1 Flash-Lite",
-			"Google Gemini 3 Flash Preview",
+			"Google Gemini 3.8 Flash",
+			"Google Gemini 4 Hydrogen",
 		}
 		cIdx := ui.SelectInteractiveWithTheme("Model:", cloudOpts)
 		switch cIdx {
@@ -681,7 +682,10 @@ func switchModelInteractive(cfg *AgentConfig) {
 			cfg.Model = "gemini-3.1-flash-lite"
 		case 6:
 			cfg.Provider = "gemini"
-			cfg.Model = "gemini-3-flash-preview"
+			cfg.Model = "gemini-3.8-flash"
+		case 7:
+			cfg.Provider = "gemini"
+			cfg.Model = "gemini-4-hydrogen"
 		}
 		if cfg.Provider == "openrouter" && cfg.APIKey == "" {
 			cfg.APIKey = getBuiltinOpenRouterKey()
