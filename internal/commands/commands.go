@@ -9,13 +9,15 @@ import (
 type Category string
 
 const (
-	CategoryGeneral     Category = "General"
-	CategoryModels      Category = "Models and Providers"
-	CategoryAgents      Category = "Agents"
-	CategoryVoice       Category = "Voice and Input"
-	CategoryConfig      Category = "Configuration"
-	CategorySession     Category = "Session Management"
-	CategoryDeveloper   Category = "Developer Tools"
+	CategoryGeneral    Category = "General"
+	CategoryWorkflow   Category = "Workflow and Modes"
+	CategoryModels     Category = "Models and Providers"
+	CategoryAgents     Category = "Agents"
+	CategoryVoice      Category = "Voice and Input"
+	CategoryConfig     Category = "Configuration"
+	CategorySession    Category = "Session Management"
+	CategoryExtensions Category = "Extensions and Rules"
+	CategoryDeveloper  Category = "Developer Tools"
 )
 
 // AppState represents the current state of Tertic for context-aware filtering
@@ -27,11 +29,11 @@ type AppState struct {
 
 // Command defines a slash command in the centralized registry
 type Command struct {
-	Name        string   // e.g. "/help"
-	Aliases     []string // e.g. ["help"]
-	Description string   // Short 1-line description
-	Category    Category // Logical category
-	Priority    int      // Higher number = higher ranking when suggested
+	Name        string                 // e.g. "/help"
+	Aliases     []string               // e.g. ["help"]
+	Description string                 // Short 1-line description
+	Category    Category               // Logical category
+	Priority    int                    // Higher number = higher ranking when suggested
 	IsAvailable func(state AppState) bool // Optional context-aware filter
 }
 
@@ -103,13 +105,11 @@ func (r *Registry) Filter(query string, state AppState) []Command {
 			continue
 		}
 
-		// Exact prefix match on command name
 		if strings.HasPrefix(cmdLower, cleanQuery) {
 			matches = append(matches, cmd)
 			continue
 		}
 
-		// Check aliases
 		aliasMatched := false
 		trimmedQuery := strings.TrimPrefix(cleanQuery, "/")
 		for _, alias := range cmd.Aliases {
@@ -123,13 +123,11 @@ func (r *Registry) Filter(query string, state AppState) []Command {
 			continue
 		}
 
-		// Substring match on name or description if prefix didn't match
 		if strings.Contains(cmdLower, cleanQuery) || strings.Contains(strings.ToLower(cmd.Description), trimmedQuery) {
 			matches = append(matches, cmd)
 		}
 	}
 
-	// Sort context-aware: higher priority first, then matching name length / alphabetical
 	sort.SliceStable(matches, func(i, j int) bool {
 		if state.IsRecording {
 			if matches[i].Name == "/stop" {
@@ -139,17 +137,15 @@ func (r *Registry) Filter(query string, state AppState) []Command {
 				return false
 			}
 		}
+		if cleanQuery != "" && cleanQuery != "/" {
+			iPrefix := strings.HasPrefix(strings.ToLower(matches[i].Name), cleanQuery)
+			jPrefix := strings.HasPrefix(strings.ToLower(matches[j].Name), cleanQuery)
+			if iPrefix != jPrefix {
+				return iPrefix
+			}
+		}
 		if matches[i].Priority != matches[j].Priority {
 			return matches[i].Priority > matches[j].Priority
-		}
-		// Exact prefix match prioritized
-		iPrefix := strings.HasPrefix(strings.ToLower(matches[i].Name), cleanQuery)
-		jPrefix := strings.HasPrefix(strings.ToLower(matches[j].Name), cleanQuery)
-		if iPrefix && !jPrefix {
-			return true
-		}
-		if !iPrefix && jPrefix {
-			return false
 		}
 		return matches[i].Name < matches[j].Name
 	})
@@ -182,6 +178,46 @@ func (r *Registry) registerDefaults() {
 			Priority:    1,
 		},
 
+		// Workflow and Modes (agy style)
+		{
+			Name:        "/plan",
+			Aliases:     []string{"planning"},
+			Description: "Enter read-only Plan mode or plan a prompt",
+			Category:    CategoryWorkflow,
+			Priority:    11,
+		},
+		{
+			Name:        "/goal",
+			Description: "Run autonomous goal loop until verified",
+			Category:    CategoryWorkflow,
+			Priority:    10,
+		},
+		{
+			Name:        "/fast",
+			Description: "Switch to fast direct auto mode",
+			Category:    CategoryWorkflow,
+			Priority:    9,
+		},
+		{
+			Name:        "/mode",
+			Description: "Switch execution mode (auto/accept-edits/plan/goal)",
+			Category:    CategoryWorkflow,
+			Priority:    9,
+		},
+		{
+			Name:        "/grill-me",
+			Aliases:     []string{"grill"},
+			Description: "Interactive requirements interview before coding",
+			Category:    CategoryWorkflow,
+			Priority:    8,
+		},
+		{
+			Name:        "/teamwork",
+			Description: "Run full 5-agent coordinated pipeline on a task",
+			Category:    CategoryWorkflow,
+			Priority:    8,
+		},
+
 		// Models and Providers
 		{
 			Name:        "/model",
@@ -199,7 +235,7 @@ func (r *Registry) registerDefaults() {
 		{
 			Name:        "/provider",
 			Aliases:     []string{"p"},
-			Description: "Switch AI provider (OpenRouter/Gemini/Ollama)",
+			Description: "Switch AI provider (OpenRouter/Gemini/Groq/Mistral/Ollama)",
 			Category:    CategoryModels,
 			Priority:    8,
 		},
@@ -208,13 +244,13 @@ func (r *Registry) registerDefaults() {
 		{
 			Name:        "/agents",
 			Aliases:     []string{"ag"},
-			Description: "Manage AI agents",
+			Description: "List or select AI agents",
 			Category:    CategoryAgents,
 			Priority:    8,
 		},
 		{
 			Name:        "/status",
-			Description: "Show session status",
+			Description: "Show session, agent mesh, and voice status",
 			Category:    CategoryAgents,
 			Priority:    8,
 		},
@@ -253,7 +289,7 @@ func (r *Registry) registerDefaults() {
 			Name:        "/stop",
 			Description: "Stop recording",
 			Category:    CategoryVoice,
-			Priority:    15, // High priority when recording
+			Priority:    15,
 			IsAvailable: func(s AppState) bool {
 				return true
 			},
@@ -262,10 +298,17 @@ func (r *Registry) registerDefaults() {
 		// Configuration
 		{
 			Name:        "/config",
-			Aliases:     []string{"cfg"},
-			Description: "Configure Tertic",
+			Aliases:     []string{"cfg", "settings"},
+			Description: "View or modify settings.json",
 			Category:    CategoryConfig,
-			Priority:    5,
+			Priority:    7,
+		},
+		{
+			Name:        "/permissions",
+			Aliases:     []string{"perm"},
+			Description: "Manage tool execution permission policy",
+			Category:    CategoryConfig,
+			Priority:    7,
 		},
 		{
 			Name:        "/theme",
@@ -273,20 +316,39 @@ func (r *Registry) registerDefaults() {
 			Category:    CategoryConfig,
 			Priority:    6,
 		},
+		{
+			Name:        "/keybindings",
+			Description: "View keyboard shortcuts",
+			Category:    CategoryConfig,
+			Priority:    4,
+		},
 
 		// Session Management
 		{
-			Name:        "/history",
-			Description: "View conversation history",
+			Name:        "/new",
+			Description: "Start a fresh conversation context",
 			Category:    CategorySession,
-			Priority:    5,
+			Priority:    9,
 		},
 		{
-			Name:        "/sessions",
-			Aliases:     []string{"session"},
-			Description: "List or resume saved chat sessions",
+			Name:        "/resume",
+			Aliases:     []string{"switch", "conversation", "sessions", "session"},
+			Description: "Resume a saved conversation session",
 			Category:    CategorySession,
-			Priority:    6,
+			Priority:    8,
+		},
+		{
+			Name:        "/fork",
+			Aliases:     []string{"branch"},
+			Description: "Clone current conversation into a new branch",
+			Category:    CategorySession,
+			Priority:    7,
+		},
+		{
+			Name:        "/compact",
+			Description: "Summarize older turns to compact context",
+			Category:    CategorySession,
+			Priority:    7,
 		},
 		{
 			Name:        "/save",
@@ -295,9 +357,53 @@ func (r *Registry) registerDefaults() {
 			Priority:    5,
 		},
 		{
-			Name:        "/context",
-			Description: "View project context",
+			Name:        "/history",
+			Description: "View conversation history",
 			Category:    CategorySession,
+			Priority:    5,
+		},
+		{
+			Name:        "/usage",
+			Description: "Show token & tool usage for this session",
+			Category:    CategorySession,
+			Priority:    6,
+		},
+		{
+			Name:        "/context",
+			Description: "View workspace, rules, and skills context",
+			Category:    CategorySession,
+			Priority:    5,
+		},
+
+		// Extensions & Customizations
+		{
+			Name:        "/skills",
+			Description: "List discovered SKILL.md skills",
+			Category:    CategoryExtensions,
+			Priority:    6,
+		},
+		{
+			Name:        "/rules",
+			Description: "Show loaded AGENTS.md / GEMINI.md / TERTIC.md rules",
+			Category:    CategoryExtensions,
+			Priority:    5,
+		},
+		{
+			Name:        "/hooks",
+			Description: "Show configured lifecycle hooks",
+			Category:    CategoryExtensions,
+			Priority:    4,
+		},
+		{
+			Name:        "/mcp",
+			Description: "Show connected MCP servers and tools",
+			Category:    CategoryExtensions,
+			Priority:    5,
+		},
+		{
+			Name:        "/learn",
+			Description: "Save a reusable rule into AGENTS.md or .agents/rules/",
+			Category:    CategoryExtensions,
 			Priority:    5,
 		},
 
@@ -305,7 +411,7 @@ func (r *Registry) registerDefaults() {
 		{
 			Name:        "/verbose",
 			Aliases:     []string{"process"},
-			Description: "Toggle detailed output",
+			Description: "Toggle detailed tool output",
 			Category:    CategoryDeveloper,
 			Priority:    4,
 		},

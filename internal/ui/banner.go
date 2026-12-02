@@ -34,6 +34,11 @@ func GetTerminalWidth() int {
 
 // RenderBanner renders the modern minimalist Tertic header
 func RenderBanner(version, provider, modelName, workDir string, inputMode voice.InputMode) {
+	RenderBannerWithMode(version, provider, modelName, workDir, inputMode, "auto", true)
+}
+
+// RenderBannerWithMode renders the Tertic header including active execution mode and optional tip.
+func RenderBannerWithMode(version, provider, modelName, workDir string, inputMode voice.InputMode, execMode string, showTips bool) {
 	th := theme.Current()
 	width := GetTerminalWidth()
 	if width > 78 {
@@ -71,6 +76,11 @@ func RenderBanner(version, provider, modelName, workDir string, inputMode voice.
 		modeBadge = fmt.Sprintf("%s%s[TEXT]%s", th.Primary, th.Bold, th.Reset)
 	}
 
+	execBadge := strings.ToUpper(execMode)
+	if execBadge == "" {
+		execBadge = "AUTO"
+	}
+
 	shortDir := workDir
 	if len(shortDir) > 28 {
 		shortDir = "..." + shortDir[len(shortDir)-25:]
@@ -79,17 +89,21 @@ func RenderBanner(version, provider, modelName, workDir string, inputMode voice.
 	fmt.Printf(" %sModel:%s %s%-18s%s │ %sProvider:%s %s%-12s%s\n",
 		th.Bold, th.Reset, th.Primary, modelName, th.Reset,
 		th.Bold, th.Reset, th.Secondary, provider, th.Reset)
-	fmt.Printf(" %sWorkspace:%s %-14s │ %sInput:%s %s\n",
+	fmt.Printf(" %sWorkspace:%s %-14s │ %sMode:%s %s[%s]%s │ %sInput:%s %s\n",
 		th.Muted, th.Reset, shortDir,
+		th.Muted, th.Reset, th.Success, execBadge, th.Reset,
 		th.Muted, th.Reset, modeBadge)
-	fmt.Printf(" %sCommands:%s %s/help%s, %s/model%s, %s/voice%s, %s/theme%s, %s/clear%s, %s/exit%s\n",
+	fmt.Printf(" %sCommands:%s %s/help%s, %s/plan%s, %s/goal%s, %s/model%s, %s/resume%s, %s/exit%s\n",
 		th.Muted, th.Reset,
 		th.Primary, th.Reset,
 		th.Primary, th.Reset,
-		th.Warning, th.Reset,
+		th.Primary, th.Reset,
 		th.Primary, th.Reset,
 		th.Primary, th.Reset,
 		th.Muted, th.Reset)
+	if showTips {
+		fmt.Printf(" %sTip:%s Type / for commands, @file to attach a file, or !<cmd> to run bash.\n", th.Muted, th.Reset)
+	}
 
 	fmt.Printf("%s%s%s\n\n", th.Border, divLine, th.Reset)
 }
@@ -101,11 +115,13 @@ func RenderHelp() {
 
 	categories := []commands.Category{
 		commands.CategoryGeneral,
+		commands.CategoryWorkflow,
 		commands.CategoryModels,
 		commands.CategoryAgents,
 		commands.CategoryVoice,
 		commands.CategoryConfig,
 		commands.CategorySession,
+		commands.CategoryExtensions,
 		commands.CategoryDeveloper,
 	}
 

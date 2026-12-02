@@ -23,7 +23,13 @@ func ReadMultiline(reader *bufio.Reader, promptPrefix string) (string, error) {
 
 // ReadMultilineWithState reads input with awareness of the current application state (e.g. recording)
 func ReadMultilineWithState(reader *bufio.Reader, promptPrefix string, state commands.AppState) (string, error) {
+	return ReadMultilineWithHistory(reader, promptPrefix, state, nil)
+}
+
+// ReadMultilineWithHistory reads input with slash autocomplete and Up/Down prompt history.
+func ReadMultilineWithHistory(reader *bufio.Reader, promptPrefix string, state commands.AppState, history []string) (string, error) {
 	slashReader := NewInteractiveSlashReader(promptPrefix, state)
+	slashReader.SetHistory(history)
 	firstLine, err := slashReader.ReadLine(reader)
 	if err != nil {
 		return "", err

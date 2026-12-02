@@ -148,6 +148,16 @@ func toolActionLabel(toolName string, args map[string]interface{}) string {
 			return "Reading: " + path
 		}
 		return "Reading file..."
+	case "grep_search":
+		if pat, _ := args["pattern"].(string); pat != "" {
+			return "Searching: " + pat
+		}
+		return "Searching files..."
+	case "find_files":
+		if pat, _ := args["pattern"].(string); pat != "" {
+			return "Finding: " + pat
+		}
+		return "Finding files..."
 	case "list_dir":
 		return "Listing directory..."
 	default:

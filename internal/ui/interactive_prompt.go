@@ -18,6 +18,7 @@ type InteractiveSlashReader struct {
 	promptPrefix string
 	state        commands.AppState
 	registry     *commands.Registry
+	history      []string
 }
 
 // NewInteractiveSlashReader creates a new reader
@@ -27,6 +28,11 @@ func NewInteractiveSlashReader(promptPrefix string, state commands.AppState) *In
 		state:        state,
 		registry:     commands.Default(),
 	}
+}
+
+// SetHistory attaches prior prompt history for Up/Down cycling when the slash menu is closed.
+func (r *InteractiveSlashReader) SetHistory(hist []string) {
+	r.history = hist
 }
 
 // ReadLine performs line reading. If the user begins typing '/', it renders
@@ -62,6 +68,8 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 	selectedIndex := 0
 	menuOpen := false
 	renderedMenuLines := 0
+	histIdx := len(r.history)
+	draftInput := ""
 
 	clearMenu := func() {
 		if renderedMenuLines > 0 {
@@ -192,14 +200,16 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 				return curStr, nil
 			}
 
-			// TAB: autocomplete selected command
+			// TAB: autocomplete selected command or @file prefix
 			if b == '\t' {
 				if menuOpen && len(matches) > 0 && selectedIndex >= 0 && selectedIndex < len(matches) {
 					sel := matches[selectedIndex].Name
 					input = []rune(sel)
-					// Keep menu updated with completed command
 					matches = r.registry.Filter(string(input), r.state)
 					renderLineAndMenu(matches)
+				} else if atCompleted, ok := completeAtPath(string(input)); ok {
+					input = []rune(atCompleted)
+					renderLineAndMenu(nil)
 				}
 				continue
 			}
@@ -282,6 +292,15 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 						selectedIndex = len(matches) - 1
 					}
 					renderLineAndMenu(matches)
+				} else if !menuOpen && len(r.history) > 0 {
+					if histIdx == len(r.history) {
+						draftInput = string(input)
+					}
+					if histIdx > 0 {
+						histIdx--
+						input = []rune(r.history[histIdx])
+						renderLineAndMenu(nil)
+					}
 				}
 			case 'B': // DOWN arrow
 				if menuOpen && len(matches) > 0 {
@@ -291,9 +310,56 @@ func (r *InteractiveSlashReader) ReadLine(fallbackReader *bufio.Reader) (string,
 						selectedIndex = 0
 					}
 					renderLineAndMenu(matches)
+				} else if !menuOpen && len(r.history) > 0 {
+					if histIdx < len(r.history)-1 {
+						histIdx++
+						input = []rune(r.history[histIdx])
+						renderLineAndMenu(nil)
+					} else if histIdx == len(r.history)-1 {
+						histIdx = len(r.history)
+						input = []rune(draftInput)
+						renderLineAndMenu(nil)
+					}
 				}
 			}
 			continue
 		}
 	}
+}
+
+func completeAtPath(cur string) (string, bool) {
+	idx := strings.LastIndex(cur, "@")
+	if idx == -1 {
+		return "", false
+	}
+	prefix := cur[idx+1:]
+	if strings.ContainsAny(prefix, " \t\n") {
+		return "", false
+	}
+	dir := "."
+	base := prefix
+	if slash := strings.LastIndexByte(prefix, '/'); slash != -1 {
+		dir = prefix[:slash]
+		if dir == "" {
+			dir = "/"
+		}
+		base = prefix[slash+1:]
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), base) {
+			completed := e.Name()
+			if dir != "." {
+				completed = strings.TrimSuffix(dir, "/") + "/" + completed
+			}
+			if e.IsDir() {
+				completed += "/"
+			}
+			return cur[:idx+1] + completed, true
+		}
+	}
+	return "", false
 }

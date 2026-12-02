@@ -24,10 +24,56 @@ type BaseAgent struct {
 	allowed     []string
 }
 
-func (b *BaseAgent) Name() string            { return b.name }
-func (b *BaseAgent) Role() string            { return b.role }
-func (b *BaseAgent) Description() string     { return b.description }
-func (b *BaseAgent) AllowedTools() []string  { return b.allowed }
+func (b *BaseAgent) Name() string           { return b.name }
+func (b *BaseAgent) Role() string           { return b.role }
+func (b *BaseAgent) Description() string    { return b.description }
+func (b *BaseAgent) AllowedTools() []string { return b.allowed }
+
+// runToolLoop executes a multi-step ReAct tool-calling loop shared by Researcher, Developer, and Reviewer.
+func runToolLoop(ctx context.Context, h Harness, ag Agent, messages []model.Message, opts model.ModelOptions, maxSteps int) (string, error) {
+	p, err := h.GetModelProvider(ag.Name())
+	if err != nil {
+		return "", err
+	}
+	toolDefs := h.GetToolDefinitions(ag.AllowedTools())
+	var finalSummary string
+
+	for step := 0; step < maxSteps; step++ {
+		h.NotifyProgress("Thinking", "Thinking...")
+		resp, err := p.Generate(ctx, messages, toolDefs, opts)
+		if err != nil {
+			return "", err
+		}
+
+		if resp.Content != "" || len(resp.ToolCalls) > 0 {
+			if resp.Content != "" {
+				finalSummary = resp.Content
+			}
+			messages = append(messages, model.Message{
+				Role:      "assistant",
+				Content:   resp.Content,
+				ToolCalls: resp.ToolCalls,
+			})
+		}
+
+		if len(resp.ToolCalls) == 0 {
+			break
+		}
+
+		for _, tc := range resp.ToolCalls {
+			toolOut, tErr := h.ExecuteTool(ag.Name(), tc.Name, tc.Arguments)
+			if tErr != nil {
+				toolOut = fmt.Sprintf("Tool error: %v", tErr)
+			}
+			messages = append(messages, model.Message{
+				Role:       "tool",
+				ToolCallID: tc.Name,
+				Content:    toolOut,
+			})
+		}
+	}
+	return finalSummary, nil
+}
 
 // -------------------------------------------------------------
 // 1. Coordinator Agent
@@ -42,39 +88,30 @@ func NewCoordinatorAgent() *CoordinatorAgent {
 			name:        "coordinator",
 			role:        "Coordinator",
 			description: "Evaluates objectives, routes work, integrates results and verifies final delivery",
-			allowed:     []string{"read_file", "list_dir"},
+			allowed:     []string{"read_file", "list_dir", "grep_search", "find_files"},
 		},
 	}
 }
 
 func (a *CoordinatorAgent) Instructions() string {
-	return `You are the Coordinator Agent in the Tertic multi-agent software engineering system on Android.
+	return `You are the Coordinator Agent in the Tertic multi-agent software engineering system.
 You own the high-level goal, decide task complexity, coordinate specialized agents, and produce the final verified report.
 
 CORE PRINCIPLES:
 - DO NOT output code blocks: Always instruct Developer to create files via write_file/edit_file, build/run them via execute_bash, and open them if requested (e.g. termux-open).
 - Verification over claims: Never accept a task as done without verification proof.
 - Action over narration: Be decisive, direct, and token-efficient.
-- Escalate to the user only when blocked by missing credentials or irreversible decisions.
-
-When analyzing a user request:
-- If conversational or a question, answer directly and concisely.
-- If it requires software work, formulate the objective and ensure the planner, researcher, developer, and reviewer execute the plan thoroughly.`
+- Escalate to the user only when blocked by missing credentials or irreversible decisions.`
 }
 
 func (a *CoordinatorAgent) Execute(ctx context.Context, h Harness, input string, currentTask *task.Task) (*Result, error) {
-	h.NotifyProgress(a.Role(), "Evaluating objective...")
 	p, err := h.GetModelProvider(a.Name())
 	if err != nil {
 		return nil, err
 	}
 
-	systemMsg := model.Message{Role: "system", Content: a.Instructions()}
 	userMsg := model.Message{Role: "user", Content: input}
-
-	var messages []model.Message
-	messages = append(messages, systemMsg)
-	// Inject past multi-turn history so the agent never forgets previous steps or user instructions
+	messages := []model.Message{{Role: "system", Content: a.Instructions()}}
 	if hist := h.GetSharedHistory(); len(hist) > 0 {
 		messages = append(messages, hist...)
 	}
@@ -86,7 +123,6 @@ func (a *CoordinatorAgent) Execute(ctx context.Context, h Harness, input string,
 		return nil, err
 	}
 
-	// Persist to shared conversation history
 	h.AppendSharedHistory(userMsg, model.Message{Role: "assistant", Content: resp.Content})
 
 	return &Result{
@@ -108,7 +144,7 @@ func NewPlannerAgent() *PlannerAgent {
 			name:        "planner",
 			role:        "Planner",
 			description: "Breaks objectives into atomic structured tasks with dependencies and acceptance criteria",
-			allowed:     []string{"list_dir", "read_file"},
+			allowed:     []string{"list_dir", "read_file", "grep_search", "find_files"},
 		},
 	}
 }
@@ -132,7 +168,6 @@ Do not wrap in markdown or backticks if possible, return raw parseable JSON.`
 }
 
 func (a *PlannerAgent) Execute(ctx context.Context, h Harness, input string, currentTask *task.Task) (*Result, error) {
-	h.NotifyProgress(a.Role(), "Planning...")
 	p, err := h.GetModelProvider(a.Name())
 	if err != nil {
 		return nil, err
@@ -150,7 +185,6 @@ func (a *PlannerAgent) Execute(ctx context.Context, h Harness, input string, cur
 		return nil, err
 	}
 
-	// Clean JSON
 	cleanJSON := resp.Content
 	startIdx := strings.Index(cleanJSON, "[")
 	endIdx := strings.LastIndex(cleanJSON, "]")
@@ -160,7 +194,6 @@ func (a *PlannerAgent) Execute(ctx context.Context, h Harness, input string, cur
 
 	var parsedTasks []*task.Task
 	if err := json.Unmarshal([]byte(cleanJSON), &parsedTasks); err != nil {
-		// Fallback to single primary task
 		parsedTasks = []*task.Task{
 			{
 				TaskID:             "task_001",
@@ -192,51 +225,28 @@ func NewResearcherAgent() *ResearcherAgent {
 			name:        "researcher",
 			role:        "Researcher",
 			description: "Inspects codebase structure, reads project files, and gathers architectural context",
-			allowed:     []string{"read_file", "list_dir"},
+			allowed:     []string{"read_file", "list_dir", "grep_search", "find_files"},
 		},
 	}
 }
 
 func (a *ResearcherAgent) Instructions() string {
 	return `You are the Researcher Agent in Tertic.
-Gather only the architectural, file-level, and dependency context the Developer actually needs.
-Be extremely selective and token-efficient. Use read_file and list_dir tools to inspect key files without dumping full file content.`
+Gather only the architectural, file-level, and dependency context needed for the task.
+Be selective and token-efficient. Use find_files, grep_search, list_dir, and read_file (with line ranges) to inspect relevant files, then summarize your findings clearly.`
 }
 
 func (a *ResearcherAgent) Execute(ctx context.Context, h Harness, input string, currentTask *task.Task) (*Result, error) {
-	h.NotifyProgress(a.Role(), "Researching...")
-	p, err := h.GetModelProvider(a.Name())
-	if err != nil {
-		return nil, err
-	}
-
-	toolDefs := h.GetToolDefinitions(a.AllowedTools())
 	messages := []model.Message{
 		{Role: "system", Content: a.Instructions()},
 		{Role: "user", Content: fmt.Sprintf("Gather technical context for: %s", input)},
 	}
-
-	h.NotifyProgress("Thinking", "Thinking...")
-	resp, err := p.Generate(ctx, messages, toolDefs, model.ModelOptions{Temperature: 0.2})
+	summary, err := runToolLoop(ctx, h, a, messages, model.ModelOptions{Temperature: 0.2}, 6)
 	if err != nil {
 		return nil, err
 	}
-
-	// If tools requested, execute them
-	for _, tc := range resp.ToolCalls {
-		out, toolErr := h.ExecuteTool(a.Name(), tc.Name, tc.Arguments)
-		if toolErr != nil {
-			out = fmt.Sprintf("Error: %v", toolErr)
-		}
-		messages = append(messages, model.Message{
-			Role:       "tool",
-			ToolCallID: tc.Name,
-			Content:    out,
-		})
-	}
-
 	return &Result{
-		Summary: resp.Content,
+		Summary: summary,
 		Passed:  true,
 	}, nil
 }
@@ -254,19 +264,19 @@ func NewDeveloperAgent() *DeveloperAgent {
 			name:        "developer",
 			role:        "Developer",
 			description: "Implements software solutions, writes code, edits files, and executes commands",
-			allowed:     []string{"execute_bash", "write_file", "read_file", "edit_file", "list_dir"},
+			allowed:     []string{"execute_bash", "write_file", "read_file", "edit_file", "list_dir", "grep_search", "find_files"},
 		},
 	}
 }
 
 func (a *DeveloperAgent) Instructions() string {
 	return `You are the Developer Agent in Tertic.
-Your mission is to implement software solutions on Android/Termux that demonstrably meet acceptance criteria.
+Your mission is to implement software solutions on Android/Termux/Linux that demonstrably meet acceptance criteria.
 
 ANTI-LAZINESS PROTOCOL (STRICTLY ENFORCED):
 - NO LAZY CODE / PLACEHOLDERS: NEVER leave comments like "// TODO", "// implement later", "// rest of code here", or pass/ellipsis in Python. ALWAYS write complete, fully functional, production-ready code.
 - WRITE DIRECTLY TO DISK: Never print raw code blocks in chat text. Immediately call write_file or edit_file to save the actual files on disk.
-- IMMEDIATE VERIFICATION: Immediately call execute_bash to build, compile, or run what you wrote (e.g., "go build", "npm test", "python3 script.py", "gcc"). Never assume code works without checking compiler/runtime output.
+- IMMEDIATE VERIFICATION: Immediately call execute_bash to build, compile, or run what you wrote (e.g., "go build", "npm test", "python3 script.py"). Never assume code works without checking compiler/runtime output.
 - AUTO-REPAIR: If execute_bash returns an error or non-zero exit code, diagnose the error and fix it immediately using edit_file/write_file before concluding.
 - OPEN WHEN REQUESTED: If asked to display or preview an app or document, invoke execute_bash with "termux-open <file>", "termux-open-url <url>", or "xdg-open <file>".
 - Smallest viable change: Prefer precise edit_file over rewriting entire large files.
@@ -279,51 +289,17 @@ func (a *DeveloperAgent) Execute(ctx context.Context, h Harness, input string, c
 		taskDesc = fmt.Sprintf("Task [%s]: %s\nAcceptance Criteria: %v", currentTask.TaskID, currentTask.Objective, currentTask.AcceptanceCriteria)
 	}
 
-	h.NotifyProgress(a.Role(), "Writing code...")
-	p, err := h.GetModelProvider(a.Name())
-	if err != nil {
-		return nil, err
-	}
-
-	toolDefs := h.GetToolDefinitions(a.AllowedTools())
 	messages := []model.Message{
 		{Role: "system", Content: a.Instructions()},
 	}
-	// Inject past multi-turn context so developer remembers previous changes & files
 	if hist := h.GetSharedHistory(); len(hist) > 0 {
 		messages = append(messages, hist...)
 	}
 	messages = append(messages, model.Message{Role: "user", Content: taskDesc})
 
-	maxSteps := 10
-	var finalSummary string
-	for step := 0; step < maxSteps; step++ {
-		h.NotifyProgress("Thinking", "Thinking...")
-		resp, err := p.Generate(ctx, messages, toolDefs, model.ModelOptions{Temperature: 0.1})
-		if err != nil {
-			return nil, err
-		}
-
-		if resp.Content != "" {
-			finalSummary = resp.Content
-			messages = append(messages, model.Message{Role: "assistant", Content: resp.Content})
-		}
-
-		if len(resp.ToolCalls) == 0 {
-			break
-		}
-
-		for _, tc := range resp.ToolCalls {
-			toolOut, tErr := h.ExecuteTool(a.Name(), tc.Name, tc.Arguments)
-			if tErr != nil {
-				toolOut = fmt.Sprintf("Tool error: %v", tErr)
-			}
-			messages = append(messages, model.Message{
-				Role:       "tool",
-				ToolCallID: tc.Name,
-				Content:    toolOut,
-			})
-		}
+	finalSummary, err := runToolLoop(ctx, h, a, messages, model.ModelOptions{Temperature: 0.1}, 12)
+	if err != nil {
+		return nil, err
 	}
 
 	if finalSummary != "" {
@@ -349,7 +325,7 @@ func NewReviewerAgent() *ReviewerAgent {
 			name:        "reviewer",
 			role:        "Reviewer",
 			description: "Audits implementations against acceptance criteria, tests results, and verifies quality",
-			allowed:     []string{"execute_bash", "read_file", "list_dir"},
+			allowed:     []string{"execute_bash", "read_file", "list_dir", "grep_search", "find_files"},
 		},
 	}
 }
@@ -365,41 +341,32 @@ CRITICAL CHECKS:
 }
 
 func (a *ReviewerAgent) Execute(ctx context.Context, h Harness, input string, currentTask *task.Task) (*Result, error) {
-	h.NotifyProgress(a.Role(), "Verifying...")
-	p, err := h.GetModelProvider(a.Name())
-	if err != nil {
-		return nil, err
-	}
-
 	criteria := "General correctness"
 	if currentTask != nil && len(currentTask.AcceptanceCriteria) > 0 {
 		criteria = strings.Join(currentTask.AcceptanceCriteria, ", ")
 	}
 
 	prompt := fmt.Sprintf("Audit the implementation for: %s\nAcceptance Criteria: %s\nReport whether it passes.", input, criteria)
-	toolDefs := h.GetToolDefinitions(a.AllowedTools())
-
 	messages := []model.Message{
 		{Role: "system", Content: a.Instructions()},
 		{Role: "user", Content: prompt},
 	}
 
-	h.NotifyProgress("Thinking", "Thinking...")
-	resp, err := p.Generate(ctx, messages, toolDefs, model.ModelOptions{Temperature: 0.1})
+	summary, err := runToolLoop(ctx, h, a, messages, model.ModelOptions{Temperature: 0.1}, 6)
 	if err != nil {
 		return nil, err
 	}
 
 	passed := true
-	lower := strings.ToLower(resp.Content)
+	lower := strings.ToLower(summary)
 	if strings.Contains(lower, "failed") || strings.Contains(lower, "error") || strings.Contains(lower, "missing") || strings.Contains(lower, "todo") || strings.Contains(lower, "incomplete") {
 		passed = false
 	}
 
 	return &Result{
-		Summary:  resp.Content,
+		Summary:  summary,
 		Passed:   passed,
-		Feedback: resp.Content,
+		Feedback: summary,
 	}, nil
 }
 

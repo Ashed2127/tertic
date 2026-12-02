@@ -247,6 +247,18 @@ func FormatActionHumanReadable(toolName string, args map[string]interface{}) str
 		}
 		return "Reading code..."
 
+	case "grep_search":
+		if pat, ok := args["pattern"].(string); ok && pat != "" {
+			return fmt.Sprintf("Searching: %s", pat)
+		}
+		return "Searching files..."
+
+	case "find_files":
+		if pat, ok := args["pattern"].(string); ok && pat != "" {
+			return fmt.Sprintf("Finding: %s", pat)
+		}
+		return "Finding files..."
+
 	case "list_dir":
 		if path != "" {
 			return fmt.Sprintf("Inspecting directory: %s", path)

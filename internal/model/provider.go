@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/Ashed2127/tertic/internal/gemini"
+	"github.com/Ashed2127/tertic/internal/groq"
+	"github.com/Ashed2127/tertic/internal/mistral"
 	"github.com/Ashed2127/tertic/internal/ollama"
 	"github.com/Ashed2127/tertic/internal/openrouter"
 	"github.com/Ashed2127/tertic/internal/tools"
@@ -32,6 +34,14 @@ type ModelOptions struct {
 	Temperature float64       `json:"temperature,omitempty"`
 	MaxTokens   int           `json:"max_tokens,omitempty"`
 	Timeout     time.Duration `json:"timeout,omitempty"`
+	Effort      string        `json:"effort,omitempty"`
+}
+
+// TokenUsage reports token consumption for a response.
+type TokenUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
 }
 
 // Response is the unified model output
@@ -39,6 +49,7 @@ type Response struct {
 	Content      string            `json:"content"`
 	ToolCalls    []ToolCallRequest `json:"tool_calls,omitempty"`
 	FinishReason string            `json:"finish_reason,omitempty"`
+	Usage        TokenUsage        `json:"usage,omitempty"`
 }
 
 // Provider is the modular interface implemented by all model backends
@@ -49,160 +60,148 @@ type Provider interface {
 	SupportsNativeTools() bool
 }
 
-// OpenRouterProvider wraps OpenRouter API
-type OpenRouterProvider struct {
-	client *openrouter.Client
-	model  string
+// chatBackend abstracts any OpenAI-compatible chat client (OpenRouter, Ollama, Groq, Mistral).
+type chatBackend interface {
+	Chat(req openrouter.ChatCompletionRequest) (*openrouter.ChatCompletionResponse, error)
 }
+
+type openAICompatProvider struct {
+	providerName string
+	model        string
+	backend      chatBackend
+}
+
+func (p *openAICompatProvider) Name() string              { return p.providerName }
+func (p *openAICompatProvider) ModelID() string           { return p.model }
+func (p *openAICompatProvider) SupportsNativeTools() bool { return true }
+
+func (p *openAICompatProvider) Generate(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions) (*Response, error) {
+	var orMsgs []openrouter.Message
+	for _, m := range messages {
+		var tcs []openrouter.ToolCall
+		for _, tc := range m.ToolCalls {
+			argsBytes, _ := tools.MarshalJSON(tc.Arguments)
+			tcs = append(tcs, openrouter.ToolCall{
+				ID:   tc.ID,
+				Type: "function",
+				Function: openrouter.FunctionCall{
+					Name:      tc.Name,
+					Arguments: string(argsBytes),
+				},
+			})
+		}
+		orMsgs = append(orMsgs, openrouter.Message{
+			Role:       m.Role,
+			Content:    m.Content,
+			ToolCallID: m.ToolCallID,
+			ToolCalls:  tcs,
+		})
+	}
+
+	req := openrouter.ChatCompletionRequest{
+		Model:    p.model,
+		Messages: orMsgs,
+	}
+	if len(toolDefs) > 0 {
+		req.Tools = openrouter.ConvertToolDefinitions(toolDefs)
+	}
+
+	resp, err := p.backend.Chat(req)
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.Choices) == 0 {
+		return nil, fmt.Errorf("no response choices returned from %s", p.providerName)
+	}
+
+	choice := resp.Choices[0]
+	res := &Response{
+		Content:      choice.Message.Content,
+		FinishReason: choice.FinishReason,
+	}
+	if resp.Usage != nil {
+		res.Usage = TokenUsage{
+			PromptTokens:     resp.Usage.PromptTokens,
+			CompletionTokens: resp.Usage.CompletionTokens,
+			TotalTokens:      resp.Usage.TotalTokens,
+		}
+	}
+
+	for _, tc := range choice.Message.ToolCalls {
+		var args map[string]interface{}
+		_ = tools.UnmarshalJSON([]byte(tc.Function.Arguments), &args)
+		res.ToolCalls = append(res.ToolCalls, ToolCallRequest{
+			ID:        tc.ID,
+			Name:      tc.Function.Name,
+			Arguments: args,
+		})
+	}
+
+	return res, nil
+}
+
+// OpenRouterProvider wraps OpenRouter API
+type OpenRouterProvider struct{ *openAICompatProvider }
 
 func NewOpenRouterProvider(apiKey, model string) *OpenRouterProvider {
 	if model == "" {
 		model = openrouter.DefaultModel
 	}
 	return &OpenRouterProvider{
-		client: openrouter.NewClient(apiKey, model),
-		model:  model,
+		openAICompatProvider: &openAICompatProvider{
+			providerName: "openrouter",
+			model:        model,
+			backend:      openrouter.NewClient(apiKey, model),
+		},
 	}
-}
-
-func (p *OpenRouterProvider) Name() string               { return "openrouter" }
-func (p *OpenRouterProvider) ModelID() string            { return p.model }
-func (p *OpenRouterProvider) SupportsNativeTools() bool  { return true }
-
-func (p *OpenRouterProvider) Generate(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions) (*Response, error) {
-	var orMsgs []openrouter.Message
-	for _, m := range messages {
-		var tcs []openrouter.ToolCall
-		for _, tc := range m.ToolCalls {
-			argsBytes, _ := tools.MarshalJSON(tc.Arguments)
-			tcs = append(tcs, openrouter.ToolCall{
-				ID:   tc.ID,
-				Type: "function",
-				Function: openrouter.FunctionCall{
-					Name:      tc.Name,
-					Arguments: string(argsBytes),
-				},
-			})
-		}
-		orMsgs = append(orMsgs, openrouter.Message{
-			Role:       m.Role,
-			Content:    m.Content,
-			ToolCallID: m.ToolCallID,
-			ToolCalls:  tcs,
-		})
-	}
-
-	req := openrouter.ChatCompletionRequest{
-		Model:    p.model,
-		Messages: orMsgs,
-	}
-	if len(toolDefs) > 0 {
-		req.Tools = openrouter.ConvertToolDefinitions(toolDefs)
-	}
-
-	resp, err := p.client.Chat(req)
-	if err != nil {
-		return nil, err
-	}
-	if len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("no response choices returned from openrouter")
-	}
-
-	choice := resp.Choices[0]
-	res := &Response{
-		Content:      choice.Message.Content,
-		FinishReason: choice.FinishReason,
-	}
-
-	for _, tc := range choice.Message.ToolCalls {
-		var args map[string]interface{}
-		_ = tools.UnmarshalJSON([]byte(tc.Function.Arguments), &args)
-		res.ToolCalls = append(res.ToolCalls, ToolCallRequest{
-			ID:        tc.ID,
-			Name:      tc.Function.Name,
-			Arguments: args,
-		})
-	}
-
-	return res, nil
 }
 
 // OllamaProvider wraps local Ollama models
-type OllamaProvider struct {
-	client *ollama.Client
-	model  string
-}
+type OllamaProvider struct{ *openAICompatProvider }
 
 func NewOllamaProvider(baseURL, model string) *OllamaProvider {
 	if baseURL == "" {
 		baseURL = ollama.DefaultHost
 	}
 	return &OllamaProvider{
-		client: ollama.NewClient(baseURL, model),
-		model:  model,
+		openAICompatProvider: &openAICompatProvider{
+			providerName: "ollama",
+			model:        model,
+			backend:      ollama.NewClient(baseURL, model),
+		},
 	}
 }
 
-func (p *OllamaProvider) Name() string               { return "ollama" }
-func (p *OllamaProvider) ModelID() string            { return p.model }
-func (p *OllamaProvider) SupportsNativeTools() bool  { return true }
+// GroqProvider wraps Groq Cloud API
+type GroqProvider struct{ *openAICompatProvider }
 
-func (p *OllamaProvider) Generate(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions) (*Response, error) {
-	var orMsgs []openrouter.Message
-	for _, m := range messages {
-		var tcs []openrouter.ToolCall
-		for _, tc := range m.ToolCalls {
-			argsBytes, _ := tools.MarshalJSON(tc.Arguments)
-			tcs = append(tcs, openrouter.ToolCall{
-				ID:   tc.ID,
-				Type: "function",
-				Function: openrouter.FunctionCall{
-					Name:      tc.Name,
-					Arguments: string(argsBytes),
-				},
-			})
-		}
-		orMsgs = append(orMsgs, openrouter.Message{
-			Role:       m.Role,
-			Content:    m.Content,
-			ToolCallID: m.ToolCallID,
-			ToolCalls:  tcs,
-		})
+func NewGroqProvider(apiKey, model string) *GroqProvider {
+	if model == "" {
+		model = groq.DefaultModel
 	}
+	return &GroqProvider{
+		openAICompatProvider: &openAICompatProvider{
+			providerName: "groq",
+			model:        model,
+			backend:      groq.NewClient(apiKey, model),
+		},
+	}
+}
 
-	req := openrouter.ChatCompletionRequest{
-		Model:    p.model,
-		Messages: orMsgs,
-	}
-	if len(toolDefs) > 0 {
-		req.Tools = openrouter.ConvertToolDefinitions(toolDefs)
-	}
+// MistralProvider wraps Mistral AI API
+type MistralProvider struct{ *openAICompatProvider }
 
-	resp, err := p.client.Chat(req)
-	if err != nil {
-		return nil, err
+func NewMistralProvider(apiKey, model string) *MistralProvider {
+	if model == "" {
+		model = mistral.DefaultModel
 	}
-	if len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("no response choices returned from ollama")
+	return &MistralProvider{
+		openAICompatProvider: &openAICompatProvider{
+			providerName: "mistral",
+			model:        model,
+			backend:      mistral.NewClient(apiKey, model),
+		},
 	}
-
-	choice := resp.Choices[0]
-	res := &Response{
-		Content:      choice.Message.Content,
-		FinishReason: choice.FinishReason,
-	}
-
-	for _, tc := range choice.Message.ToolCalls {
-		var args map[string]interface{}
-		_ = tools.UnmarshalJSON([]byte(tc.Function.Arguments), &args)
-		res.ToolCalls = append(res.ToolCalls, ToolCallRequest{
-			ID:        tc.ID,
-			Name:      tc.Function.Name,
-			Arguments: args,
-		})
-	}
-
-	return res, nil
 }
 
 // GeminiProvider wraps Google Gemini API
@@ -221,9 +220,9 @@ func NewGeminiProvider(apiKey, model string) *GeminiProvider {
 	}
 }
 
-func (p *GeminiProvider) Name() string               { return "gemini" }
-func (p *GeminiProvider) ModelID() string            { return p.model }
-func (p *GeminiProvider) SupportsNativeTools() bool  { return true }
+func (p *GeminiProvider) Name() string              { return "gemini" }
+func (p *GeminiProvider) ModelID() string           { return p.model }
+func (p *GeminiProvider) SupportsNativeTools() bool { return true }
 
 func (p *GeminiProvider) Generate(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions) (*Response, error) {
 	var gemContents []gemini.Content
@@ -250,14 +249,17 @@ func (p *GeminiProvider) Generate(ctx context.Context, messages []Message, toolD
 		}
 
 		role := m.Role
+		if role == "assistant" {
+			role = "model"
+		}
 		if role == "tool" {
 			role = "user"
-			parts = append(parts, gemini.Part{
+			parts = []gemini.Part{{
 				FunctionResponse: &gemini.FunctionResponse{
 					Name:     m.ToolCallID,
 					Response: map[string]interface{}{"result": m.Content},
 				},
-			})
+			}}
 		}
 
 		gemContents = append(gemContents, gemini.Content{
@@ -302,164 +304,6 @@ func (p *GeminiProvider) Generate(ctx context.Context, messages []Message, toolD
 				Arguments: part.FunctionCall.Args,
 			})
 		}
-	}
-
-	return res, nil
-}
-
-// GroqProvider wraps Groq Cloud API
-type GroqProvider struct {
-	client *openrouter.Client
-	model  string
-}
-
-func NewGroqProvider(apiKey, model string) *GroqProvider {
-	if model == "" {
-		model = "llama-3.3-70b-versatile"
-	}
-	c := openrouter.NewClient(apiKey, model)
-	return &GroqProvider{
-		client: c,
-		model:  model,
-	}
-}
-
-func (p *GroqProvider) Name() string               { return "groq" }
-func (p *GroqProvider) ModelID() string            { return p.model }
-func (p *GroqProvider) SupportsNativeTools() bool  { return true }
-
-func (p *GroqProvider) Generate(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions) (*Response, error) {
-	var orMsgs []openrouter.Message
-	for _, m := range messages {
-		var tcs []openrouter.ToolCall
-		for _, tc := range m.ToolCalls {
-			argsBytes, _ := tools.MarshalJSON(tc.Arguments)
-			tcs = append(tcs, openrouter.ToolCall{
-				ID:   tc.ID,
-				Type: "function",
-				Function: openrouter.FunctionCall{
-					Name:      tc.Name,
-					Arguments: string(argsBytes),
-				},
-			})
-		}
-		orMsgs = append(orMsgs, openrouter.Message{
-			Role:       m.Role,
-			Content:    m.Content,
-			ToolCallID: m.ToolCallID,
-			ToolCalls:  tcs,
-		})
-	}
-
-	req := openrouter.ChatCompletionRequest{
-		Model:    p.model,
-		Messages: orMsgs,
-	}
-	if len(toolDefs) > 0 {
-		req.Tools = openrouter.ConvertToolDefinitions(toolDefs)
-	}
-
-	resp, err := p.client.Chat(req)
-	if err != nil {
-		return nil, err
-	}
-	if len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("no response choices returned from groq")
-	}
-
-	choice := resp.Choices[0]
-	res := &Response{
-		Content:      choice.Message.Content,
-		FinishReason: choice.FinishReason,
-	}
-
-	for _, tc := range choice.Message.ToolCalls {
-		var args map[string]interface{}
-		_ = tools.UnmarshalJSON([]byte(tc.Function.Arguments), &args)
-		res.ToolCalls = append(res.ToolCalls, ToolCallRequest{
-			ID:        tc.ID,
-			Name:      tc.Function.Name,
-			Arguments: args,
-		})
-	}
-
-	return res, nil
-}
-
-// MistralProvider wraps Mistral AI API
-type MistralProvider struct {
-	client *openrouter.Client
-	model  string
-}
-
-func NewMistralProvider(apiKey, model string) *MistralProvider {
-	if model == "" {
-		model = "mistral-small-latest"
-	}
-	c := openrouter.NewClient(apiKey, model)
-	return &MistralProvider{
-		client: c,
-		model:  model,
-	}
-}
-
-func (p *MistralProvider) Name() string               { return "mistral" }
-func (p *MistralProvider) ModelID() string            { return p.model }
-func (p *MistralProvider) SupportsNativeTools() bool  { return true }
-
-func (p *MistralProvider) Generate(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions) (*Response, error) {
-	var orMsgs []openrouter.Message
-	for _, m := range messages {
-		var tcs []openrouter.ToolCall
-		for _, tc := range m.ToolCalls {
-			argsBytes, _ := tools.MarshalJSON(tc.Arguments)
-			tcs = append(tcs, openrouter.ToolCall{
-				ID:   tc.ID,
-				Type: "function",
-				Function: openrouter.FunctionCall{
-					Name:      tc.Name,
-					Arguments: string(argsBytes),
-				},
-			})
-		}
-		orMsgs = append(orMsgs, openrouter.Message{
-			Role:       m.Role,
-			Content:    m.Content,
-			ToolCallID: m.ToolCallID,
-			ToolCalls:  tcs,
-		})
-	}
-
-	req := openrouter.ChatCompletionRequest{
-		Model:    p.model,
-		Messages: orMsgs,
-	}
-	if len(toolDefs) > 0 {
-		req.Tools = openrouter.ConvertToolDefinitions(toolDefs)
-	}
-
-	resp, err := p.client.Chat(req)
-	if err != nil {
-		return nil, err
-	}
-	if len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("no response choices returned from mistral")
-	}
-
-	choice := resp.Choices[0]
-	res := &Response{
-		Content:      choice.Message.Content,
-		FinishReason: choice.FinishReason,
-	}
-
-	for _, tc := range choice.Message.ToolCalls {
-		var args map[string]interface{}
-		_ = tools.UnmarshalJSON([]byte(tc.Function.Arguments), &args)
-		res.ToolCalls = append(res.ToolCalls, ToolCallRequest{
-			ID:        tc.ID,
-			Name:      tc.Function.Name,
-			Arguments: args,
-		})
 	}
 
 	return res, nil
