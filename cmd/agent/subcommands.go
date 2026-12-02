@@ -300,7 +300,7 @@ func printCLIHelp() {
 	fmt.Println("  --json-schema <json|file>        Enforce JSON schema on print mode output")
 	fmt.Println("  --mode <mode>                    Execution mode: auto|accept-edits|plan|goal")
 	fmt.Println("  --model <id>                     Override active model")
-	fmt.Println("  --provider <name>                Override provider (openrouter|gemini|groq|mistral|ollama)")
+	fmt.Println("  --provider <name>                Override provider (openai-free|openai|openrouter|gemini|groq|mistral|ollama)")
 	fmt.Println("  -p, --print, --prompt            Run single prompt non-interactively and exit")
 	fmt.Println("  --print-timeout <dur>            Timeout for print mode (e.g. 2m)")
 	fmt.Println("  --sandbox                        Enforce workspace/add-dir path sandbox")

@@ -19,6 +19,7 @@ import (
 	"github.com/Ashed2127/tertic/internal/mcp"
 	"github.com/Ashed2127/tertic/internal/model"
 	"github.com/Ashed2127/tertic/internal/ollama"
+	"github.com/Ashed2127/tertic/internal/openai"
 	"github.com/Ashed2127/tertic/internal/openrouter"
 	"github.com/Ashed2127/tertic/internal/orchestrator"
 	"github.com/Ashed2127/tertic/internal/runtime"
@@ -215,6 +216,25 @@ func parseCLIOptions(args []string) (CLIOptions, error) {
 }
 
 func resolveConfig(nonInteractive bool, settings config.Settings) (*AgentConfig, error) {
+	if p := strings.ToLower(os.Getenv("TERTIC_PROVIDER")); p == "openai-free" || p == "ovh" {
+		m := os.Getenv("OVH_AI_MODEL")
+		if m == "" {
+			m = openai.DefaultFreeModel
+		}
+		return &AgentConfig{Provider: "openai-free", APIKey: os.Getenv("OVH_AI_API_KEY"), Model: m}, nil
+	}
+	if p := strings.ToLower(os.Getenv("TERTIC_PROVIDER")); p == "openai" {
+		m := os.Getenv("OPENAI_MODEL")
+		if m == "" {
+			m = openai.DefaultOpenAIModel
+		}
+		return &AgentConfig{
+			Provider: "openai",
+			APIKey:   strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
+			Model:    m,
+			Host:     os.Getenv("OPENAI_BASE_URL"),
+		}, nil
+	}
 	if p := os.Getenv("TERTIC_PROVIDER"); p == "ollama" {
 		m := os.Getenv("OLLAMA_MODEL")
 		if m == "" {
@@ -225,6 +245,18 @@ func resolveConfig(nonInteractive bool, settings config.Settings) (*AgentConfig,
 			host = ollama.DefaultHost
 		}
 		return &AgentConfig{Provider: "ollama", Model: m, Host: host}, nil
+	}
+	if key := os.Getenv("OPENAI_API_KEY"); strings.TrimSpace(key) != "" {
+		m := os.Getenv("OPENAI_MODEL")
+		if m == "" {
+			m = openai.DefaultOpenAIModel
+		}
+		return &AgentConfig{
+			Provider: "openai",
+			APIKey:   strings.TrimSpace(key),
+			Model:    m,
+			Host:     os.Getenv("OPENAI_BASE_URL"),
+		}, nil
 	}
 	if key := os.Getenv("OPENROUTER_API_KEY"); strings.TrimSpace(key) != "" {
 		m := os.Getenv("OPENROUTER_MODEL")
@@ -277,6 +309,13 @@ func resolveConfig(nonInteractive bool, settings config.Settings) (*AgentConfig,
 		}
 		return &AgentConfig{Provider: "ollama", Model: m, Host: host}, nil
 	}
+	if settings.Provider == "openai-free" || settings.Provider == "ovh" {
+		m := settings.Model
+		if m == "" {
+			m = openai.DefaultFreeModel
+		}
+		return &AgentConfig{Provider: "openai-free", Model: m}, nil
+	}
 	if settings.Provider == "openrouter" {
 		m := settings.Model
 		if m == "" {
@@ -285,12 +324,11 @@ func resolveConfig(nonInteractive bool, settings config.Settings) (*AgentConfig,
 		return &AgentConfig{Provider: "openrouter", APIKey: getBuiltinOpenRouterKey(), Model: m}, nil
 	}
 
-	// In non-interactive / piped mode, default immediately to built-in OpenRouter free tier
+	// In non-interactive / piped mode, default to keyless free OpenAI gpt-oss-120b
 	if nonInteractive || !ui.IsInteractiveTTY() {
 		return &AgentConfig{
-			Provider: "openrouter",
-			APIKey:   getBuiltinOpenRouterKey(),
-			Model:    openrouter.DefaultModel,
+			Provider: "openai-free",
+			Model:    openai.DefaultFreeModel,
 		}, nil
 	}
 
@@ -298,7 +336,7 @@ func resolveConfig(nonInteractive bool, settings config.Settings) (*AgentConfig,
 }
 
 func parseConfigEnv(raw string) *AgentConfig {
-	var orKey, gemKey, groqKey, misKey, orModel, gemModel, groqModel, misModel, olModel, olHost, savedProvider string
+	var orKey, gemKey, groqKey, misKey, ovhKey, oaiKey, oaiBase, orModel, gemModel, groqModel, misModel, ovhModel, oaiModel, olModel, olHost, savedProvider string
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		trimVal := func(prefix string) string {
@@ -307,6 +345,16 @@ func parseConfigEnv(raw string) *AgentConfig {
 		switch {
 		case strings.HasPrefix(line, "export TERTIC_PROVIDER="):
 			savedProvider = trimVal("export TERTIC_PROVIDER=")
+		case strings.HasPrefix(line, "export OVH_AI_API_KEY="):
+			ovhKey = trimVal("export OVH_AI_API_KEY=")
+		case strings.HasPrefix(line, "export OVH_AI_MODEL="):
+			ovhModel = trimVal("export OVH_AI_MODEL=")
+		case strings.HasPrefix(line, "export OPENAI_API_KEY="):
+			oaiKey = trimVal("export OPENAI_API_KEY=")
+		case strings.HasPrefix(line, "export OPENAI_BASE_URL="):
+			oaiBase = trimVal("export OPENAI_BASE_URL=")
+		case strings.HasPrefix(line, "export OPENAI_MODEL="):
+			oaiModel = trimVal("export OPENAI_MODEL=")
 		case strings.HasPrefix(line, "export OPENROUTER_API_KEY="):
 			orKey = trimVal("export OPENROUTER_API_KEY=")
 		case strings.HasPrefix(line, "export OPENROUTER_MODEL="):
@@ -331,6 +379,18 @@ func parseConfigEnv(raw string) *AgentConfig {
 	}
 
 	switch savedProvider {
+	case "openai-free", "ovh":
+		if ovhModel == "" {
+			ovhModel = openai.DefaultFreeModel
+		}
+		return &AgentConfig{Provider: "openai-free", APIKey: ovhKey, Model: ovhModel}
+	case "openai":
+		if oaiKey != "" || oaiBase != "" {
+			if oaiModel == "" {
+				oaiModel = openai.DefaultOpenAIModel
+			}
+			return &AgentConfig{Provider: "openai", APIKey: oaiKey, Model: oaiModel, Host: oaiBase}
+		}
 	case "mistral":
 		if misKey != "" {
 			if misModel == "" {
@@ -388,11 +448,21 @@ func runFirstTimeSetup(home string) (*AgentConfig, error) {
 
 	if modeChoice == 0 {
 		apiOptions := []string{
+			"OpenAI Free (gpt-oss-120b · Keyless)",
 			"OpenRouter (pre-configured)",
 			"Google Gemini (API key)",
 		}
 		apiChoice := ui.SelectInteractiveWithTheme("Cloud Provider:", apiOptions)
 		if apiChoice == 0 {
+			if configFile != "" {
+				_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"openai-free\"\nexport OVH_AI_MODEL=\"%s\"\n", openai.DefaultFreeModel)), 0600)
+			}
+			return &AgentConfig{
+				Provider: "openai-free",
+				Model:    openai.DefaultFreeModel,
+			}, nil
+		}
+		if apiChoice == 1 {
 			if configFile != "" {
 				_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"openrouter\"\nexport OPENROUTER_API_KEY=\"%s\"\nexport OPENROUTER_MODEL=\"%s\"\n", getBuiltinOpenRouterKey(), openrouter.DefaultModel)), 0600)
 			}
@@ -453,6 +523,10 @@ func saveConfigEnv(cfg *AgentConfig) {
 	_ = os.MkdirAll(terticDir, 0755)
 	configFile := filepath.Join(terticDir, "config.env")
 	switch cfg.Provider {
+	case "openai-free", "ovh":
+		_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"openai-free\"\nexport OVH_AI_API_KEY=\"%s\"\nexport OVH_AI_MODEL=\"%s\"\n", cfg.APIKey, cfg.Model)), 0600)
+	case "openai":
+		_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"openai\"\nexport OPENAI_API_KEY=\"%s\"\nexport OPENAI_BASE_URL=\"%s\"\nexport OPENAI_MODEL=\"%s\"\n", cfg.APIKey, cfg.Host, cfg.Model)), 0600)
 	case "ollama":
 		_ = os.WriteFile(configFile, []byte(fmt.Sprintf("export TERTIC_PROVIDER=\"ollama\"\nexport OLLAMA_MODEL=\"%s\"\nexport OLLAMA_HOST=\"%s\"\n", cfg.Model, cfg.Host)), 0600)
 	case "openrouter":
@@ -466,8 +540,69 @@ func saveConfigEnv(cfg *AgentConfig) {
 	}
 }
 
+func envKeyForProvider(provider string) string {
+	switch provider {
+	case "openai-free", "ovh":
+		return strings.TrimSpace(os.Getenv("OVH_AI_API_KEY"))
+	case "openai":
+		return strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
+	case "openrouter":
+		if k := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")); k != "" {
+			return k
+		}
+		return getBuiltinOpenRouterKey()
+	case "groq":
+		return strings.TrimSpace(os.Getenv("GROQ_API_KEY"))
+	case "mistral":
+		return strings.TrimSpace(os.Getenv("MISTRAL_API_KEY"))
+	case "gemini":
+		return strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	default:
+		return ""
+	}
+}
+
+func envHostForProvider(provider string) string {
+	switch provider {
+	case "openai":
+		return strings.TrimSpace(os.Getenv("OPENAI_BASE_URL"))
+	case "ollama":
+		if h := strings.TrimSpace(os.Getenv("OLLAMA_HOST")); h != "" {
+			return h
+		}
+		return ollama.DefaultHost
+	default:
+		return ""
+	}
+}
+
+func defaultModelForProvider(provider string) string {
+	switch provider {
+	case "openai-free", "ovh":
+		return openai.DefaultFreeModel
+	case "openai":
+		return openai.DefaultOpenAIModel
+	case "openrouter":
+		return openrouter.DefaultModel
+	case "groq":
+		return "openai/gpt-oss-120b"
+	case "mistral":
+		return "mistral-small-latest"
+	case "gemini":
+		return gemini.DefaultModel
+	case "ollama":
+		return "qwen2.5-coder:0.5b"
+	default:
+		return ""
+	}
+}
+
 func buildProvider(cfg *AgentConfig) model.Provider {
 	switch cfg.Provider {
+	case "openai-free", "ovh":
+		return model.NewOpenAIFreeProvider(cfg.APIKey, cfg.Model)
+	case "openai":
+		return model.NewOpenAIProvider(cfg.Host, cfg.APIKey, cfg.Model)
 	case "ollama":
 		ollama.EnsureOllamaRunning()
 		return model.NewOllamaProvider(cfg.Host, cfg.Model)
@@ -555,7 +690,15 @@ func main() {
 		os.Exit(1)
 	}
 	if opts.ProviderOverride != "" {
-		cfg.Provider = strings.ToLower(opts.ProviderOverride)
+		override := strings.ToLower(opts.ProviderOverride)
+		if override != cfg.Provider {
+			cfg.Provider = override
+			cfg.APIKey = envKeyForProvider(override)
+			cfg.Host = envHostForProvider(override)
+			if opts.ModelOverride == "" {
+				cfg.Model = defaultModelForProvider(override)
+			}
+		}
 	}
 	if opts.ModelOverride != "" {
 		cfg.Model = opts.ModelOverride

@@ -10,6 +10,7 @@ import (
 	"github.com/Ashed2127/tertic/internal/groq"
 	"github.com/Ashed2127/tertic/internal/mistral"
 	"github.com/Ashed2127/tertic/internal/ollama"
+	"github.com/Ashed2127/tertic/internal/openai"
 	"github.com/Ashed2127/tertic/internal/openrouter"
 	"github.com/Ashed2127/tertic/internal/tools"
 )
@@ -138,6 +139,38 @@ func (p *openAICompatProvider) Generate(ctx context.Context, messages []Message,
 	}
 
 	return res, nil
+}
+
+// OpenAIFreeProvider wraps OVHcloud's keyless OpenAI-compatible free endpoint (gpt-oss-120b, gpt-oss-20b, etc.).
+type OpenAIFreeProvider struct{ *openAICompatProvider }
+
+func NewOpenAIFreeProvider(apiKey, model string) *OpenAIFreeProvider {
+	if model == "" {
+		model = openai.DefaultFreeModel
+	}
+	return &OpenAIFreeProvider{
+		openAICompatProvider: &openAICompatProvider{
+			providerName: "openai-free",
+			model:        model,
+			backend:      openai.NewFreeClient(apiKey, model),
+		},
+	}
+}
+
+// OpenAIProvider wraps OpenAI or any custom OpenAI-compatible API endpoint.
+type OpenAIProvider struct{ *openAICompatProvider }
+
+func NewOpenAIProvider(baseURL, apiKey, model string) *OpenAIProvider {
+	if model == "" {
+		model = openai.DefaultOpenAIModel
+	}
+	return &OpenAIProvider{
+		openAICompatProvider: &openAICompatProvider{
+			providerName: "openai",
+			model:        model,
+			backend:      openai.NewClient(baseURL, apiKey, model),
+		},
+	}
 }
 
 // OpenRouterProvider wraps OpenRouter API

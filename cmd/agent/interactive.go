@@ -15,6 +15,7 @@ import (
 	"github.com/Ashed2127/tertic/internal/config"
 	"github.com/Ashed2127/tertic/internal/gemini"
 	"github.com/Ashed2127/tertic/internal/ollama"
+	"github.com/Ashed2127/tertic/internal/openai"
 	"github.com/Ashed2127/tertic/internal/openrouter"
 	"github.com/Ashed2127/tertic/internal/runtime"
 	"github.com/Ashed2127/tertic/internal/session"
@@ -627,9 +628,9 @@ func resumeSessionInteractive(cfg *AgentConfig, runner *runtime.Runner, onConfig
 func switchModelInteractive(cfg *AgentConfig) {
 	fmt.Println()
 	categoryOpts := []string{
-		"Cloud Models (OpenRouter / Gemini)",
+		"Cloud Models (OpenAI Free / OpenRouter / Gemini)",
 		"Local Models (Ollama)",
-		"Set API Key",
+		"Set API Key / Custom OpenAI Endpoint",
 	}
 
 	catChoice := ui.SelectInteractiveWithTheme("Provider:", categoryOpts)
@@ -637,31 +638,37 @@ func switchModelInteractive(cfg *AgentConfig) {
 	switch catChoice {
 	case 0:
 		cloudOpts := []string{
+			"OpenAI Free: gpt-oss-120b (Keyless)",
+			"OpenAI Free: gpt-oss-20b (Keyless)",
 			"OpenRouter: Nvidia Nemotron 3.5 Lightning (free)",
 			"OpenRouter: Google Gemma 4 31B (free)",
 			"OpenRouter: Google Gemma 4 26B (free)",
-			"OpenRouter: InclusionAI Ling 3.2 Flash (free)",
 			"Google Gemini 3.1 Flash-Lite",
 			"Google Gemini 3 Flash Preview",
 		}
 		cIdx := ui.SelectInteractiveWithTheme("Model:", cloudOpts)
 		switch cIdx {
 		case 0:
-			cfg.Provider = "openrouter"
-			cfg.Model = "nvidia/nemotron-3.5-lightning:free"
+			cfg.Provider = "openai-free"
+			cfg.Model = openai.DefaultFreeModel
+			cfg.APIKey = ""
 		case 1:
-			cfg.Provider = "openrouter"
-			cfg.Model = "google/gemma-4-31b-it:free"
+			cfg.Provider = "openai-free"
+			cfg.Model = "gpt-oss-20b"
+			cfg.APIKey = ""
 		case 2:
 			cfg.Provider = "openrouter"
-			cfg.Model = "google/gemma-4-26b-a4b-it:free"
+			cfg.Model = "nvidia/nemotron-3.5-lightning:free"
 		case 3:
 			cfg.Provider = "openrouter"
-			cfg.Model = "inclusionai/ling-3.2-flash:free"
+			cfg.Model = "google/gemma-4-31b-it:free"
 		case 4:
+			cfg.Provider = "openrouter"
+			cfg.Model = "google/gemma-4-26b-a4b-it:free"
+		case 5:
 			cfg.Provider = "gemini"
 			cfg.Model = "gemini-3.1-flash-lite"
-		case 5:
+		case 6:
 			cfg.Provider = "gemini"
 			cfg.Model = "gemini-3-flash-preview"
 		}
@@ -713,32 +720,48 @@ func switchModelInteractive(cfg *AgentConfig) {
 
 	default:
 		keyOpts := []string{
+			"Groq Free Tier (openai/gpt-oss-120b)",
+			"OpenAI-Compatible (Custom URL + Key)",
 			"Google Gemini",
 			"OpenRouter",
-			"Groq",
 			"Mistral",
 		}
 		kIdx := ui.SelectInteractiveWithTheme("API Key Provider:", keyOpts)
 		reader := bufio.NewReader(os.Stdin)
 		switch kIdx {
 		case 0:
+			fmt.Print("Groq API Key: ")
+			k, _ := reader.ReadString('\n')
+			cfg.APIKey = strings.TrimSpace(k)
+			cfg.Provider = "groq"
+			cfg.Model = "openai/gpt-oss-120b"
+		case 1:
+			fmt.Print("Base URL (blank for api.openai.com/v1): ")
+			base, _ := reader.ReadString('\n')
+			cfg.Host = strings.TrimSpace(base)
+			fmt.Print("API Key: ")
+			k, _ := reader.ReadString('\n')
+			cfg.APIKey = strings.TrimSpace(k)
+			fmt.Print("Model ID (default gpt-4o-mini): ")
+			m, _ := reader.ReadString('\n')
+			m = strings.TrimSpace(m)
+			if m == "" {
+				m = openai.DefaultOpenAIModel
+			}
+			cfg.Provider = "openai"
+			cfg.Model = m
+		case 2:
 			fmt.Print("Gemini API Key: ")
 			k, _ := reader.ReadString('\n')
 			cfg.APIKey = strings.TrimSpace(k)
 			cfg.Provider = "gemini"
 			cfg.Model = gemini.DefaultModel
-		case 1:
+		case 3:
 			fmt.Print("OpenRouter API Key: ")
 			k, _ := reader.ReadString('\n')
 			cfg.APIKey = strings.TrimSpace(k)
 			cfg.Provider = "openrouter"
 			cfg.Model = openrouter.DefaultModel
-		case 2:
-			fmt.Print("Groq API Key: ")
-			k, _ := reader.ReadString('\n')
-			cfg.APIKey = strings.TrimSpace(k)
-			cfg.Provider = "groq"
-			cfg.Model = "llama-3.3-70b-versatile"
 		default:
 			fmt.Print("Mistral API Key: ")
 			k, _ := reader.ReadString('\n')
