@@ -97,9 +97,9 @@ func (c *Client) Chat(req openrouter.ChatCompletionRequest) (*openrouter.ChatCom
 		}
 
 		if chatResp.Error != nil {
-			lastErr = fmt.Errorf("Groq API error: %s (code %d)", chatResp.Error.Message, chatResp.Error.Code)
+			lastErr = fmt.Errorf("Groq API error: %s (code %s)", chatResp.Error.Message, chatResp.Error.Code)
 			low := strings.ToLower(chatResp.Error.Message)
-			if (resp.StatusCode == 429 || resp.StatusCode == 404 || chatResp.Error.Code == 429 || strings.Contains(low, "rate") || strings.Contains(low, "limit")) && idx < len(candidates)-1 {
+			if (resp.StatusCode == 429 || resp.StatusCode == 404 || chatResp.Error.Code.Int() == 429 || strings.Contains(low, "rate") || strings.Contains(low, "limit")) && idx < len(candidates)-1 {
 				continue
 			}
 			return nil, lastErr

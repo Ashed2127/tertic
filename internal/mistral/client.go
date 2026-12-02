@@ -69,7 +69,7 @@ func (c *Client) Chat(req openrouter.ChatCompletionRequest) (*openrouter.ChatCom
 	}
 
 	if chatResp.Error != nil {
-		return nil, fmt.Errorf("Mistral API error: %s (code %d)", chatResp.Error.Message, chatResp.Error.Code)
+		return nil, fmt.Errorf("Mistral API error: %s (code %s)", chatResp.Error.Message, chatResp.Error.Code)
 	}
 
 	if len(chatResp.Choices) == 0 {

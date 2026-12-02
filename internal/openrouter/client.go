@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,6 +85,35 @@ type Usage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
+// FlexCode accepts either JSON integer codes (e.g. 429) or string codes (e.g. "invalid_api_key").
+type FlexCode string
+
+func (c *FlexCode) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		*c = ""
+		return nil
+	}
+	if strings.HasPrefix(s, `"`) {
+		var str string
+		if err := json.Unmarshal(data, &str); err == nil {
+			*c = FlexCode(str)
+			return nil
+		}
+	}
+	*c = FlexCode(s)
+	return nil
+}
+
+func (c FlexCode) Int() int {
+	n, _ := strconv.Atoi(string(c))
+	return n
+}
+
+func (c FlexCode) String() string {
+	return string(c)
+}
+
 type ChatCompletionResponse struct {
 	Choices []struct {
 		Message      Message `json:"message"`
@@ -91,8 +121,8 @@ type ChatCompletionResponse struct {
 	} `json:"choices"`
 	Usage *Usage `json:"usage,omitempty"`
 	Error *struct {
-		Message string `json:"message"`
-		Code    int    `json:"code"`
+		Message string   `json:"message"`
+		Code    FlexCode `json:"code"`
 	} `json:"error,omitempty"`
 }
 
@@ -156,9 +186,10 @@ func (c *Client) Chat(req ChatCompletionRequest) (*ChatCompletionResponse, error
 		}
 
 		if chatResp.Error != nil {
-			lastErr = fmt.Errorf("OpenRouter API error: %s (code %d)", chatResp.Error.Message, chatResp.Error.Code)
+			lastErr = fmt.Errorf("OpenRouter API error: %s (code %s)", chatResp.Error.Message, chatResp.Error.Code)
+			codeInt := chatResp.Error.Code.Int()
 			// Check if rate limited (429) or model deprecated/not found (404/400)
-			if (chatResp.Error.Code == 429 || chatResp.Error.Code == 404 || chatResp.Error.Code == 400 || strings.Contains(strings.ToLower(chatResp.Error.Message), "rate-limit")) && idx < len(candidateModels)-1 {
+			if (codeInt == 429 || codeInt == 404 || codeInt == 400 || strings.Contains(strings.ToLower(chatResp.Error.Message), "rate-limit")) && idx < len(candidateModels)-1 {
 				// Auto-failover to next candidate model
 				continue
 			}

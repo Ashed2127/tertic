@@ -47,3 +47,24 @@ func TestGroqFailoverOn429(t *testing.T) {
 		t.Fatalf("unexpected content: %q", resp.Choices[0].Message.Content)
 	}
 }
+
+func TestGroqStringErrorCode401(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid API Key","type":"invalid_request_error","code":"invalid_api_key"}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient("bad", DefaultModel)
+	c.BaseURL = srv.URL
+
+	_, err := c.Chat(openrouter.ChatCompletionRequest{
+		Messages: []openrouter.Message{{Role: "user", Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatalf("expected error")
+	}
+	if got := err.Error(); got != "Groq API error: Invalid API Key (code invalid_api_key)" {
+		t.Fatalf("unexpected error string: %q", got)
+	}
+}

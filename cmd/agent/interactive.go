@@ -626,26 +626,29 @@ func resumeSessionInteractive(cfg *AgentConfig, runner *runtime.Runner, onConfig
 }
 
 func switchModelInteractive(cfg *AgentConfig) {
+	th := theme.Current()
 	fmt.Println()
 	categoryOpts := []string{
-		"Cloud Models (OpenAI Free / OpenRouter / Gemini)",
-		"Local Models (Ollama)",
-		"Set API Key / Custom OpenAI Endpoint",
+		"Cloud Models (Groq / NVIDIA / OpenRouter / Gemini)",
+		"Local Models (Ollama - Offline)",
+		"Set API Key / Custom Endpoint",
 	}
 
 	catChoice := ui.SelectInteractiveWithTheme("Provider:", categoryOpts)
 
+	prev := *cfg
+
 	switch catChoice {
 	case 0:
 		cloudOpts := []string{
-			"Groq Free: openai/gpt-oss-120b (free key)",
-			"NVIDIA NIM Free: openai/gpt-oss-120b (free key)",
-			"OpenRouter: Nvidia Nemotron 3.5 Lightning (free)",
-			"OpenRouter: Google Gemma 4 31B (free)",
-			"OpenRouter: Google Gemma 4 26B (free)",
-			"Google Gemini 3.1 Flash-Lite",
-			"Google Gemini 3.8 Flash",
-			"Google Gemini 4 Hydrogen",
+			"Groq: openai/gpt-oss-120b [needs key]",
+			"NVIDIA: openai/gpt-oss-120b [needs key]",
+			"OpenRouter: Nemotron 3.5 Lightning (free)",
+			"OpenRouter: Gemma 4 31B (free)",
+			"OpenRouter: Gemma 4 26B (free)",
+			"Gemini: 3.1 Flash-Lite [needs key]",
+			"Gemini: 3.8 Flash [needs key]",
+			"Gemini: 4 Hydrogen [needs key]",
 		}
 		cIdx := ui.SelectInteractiveWithTheme("Model:", cloudOpts)
 		switch cIdx {
@@ -664,31 +667,44 @@ func switchModelInteractive(cfg *AgentConfig) {
 			cfg.Host = openai.NvidiaNIMBaseURL
 			cfg.APIKey = envKeyForProvider("nvidia")
 			if cfg.APIKey == "" {
-				fmt.Print("NVIDIA NIM API Key (free at build.nvidia.com): ")
+				fmt.Print("NVIDIA API Key (free at build.nvidia.com): ")
 				k, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 				cfg.APIKey = strings.TrimSpace(k)
 			}
 		case 2:
 			cfg.Provider = "openrouter"
 			cfg.Model = "nvidia/nemotron-3.5-lightning:free"
+			cfg.APIKey = envKeyForProvider("openrouter")
 		case 3:
 			cfg.Provider = "openrouter"
 			cfg.Model = "google/gemma-4-31b-it:free"
+			cfg.APIKey = envKeyForProvider("openrouter")
 		case 4:
 			cfg.Provider = "openrouter"
 			cfg.Model = "google/gemma-4-26b-a4b-it:free"
+			cfg.APIKey = envKeyForProvider("openrouter")
 		case 5:
 			cfg.Provider = "gemini"
 			cfg.Model = "gemini-3.1-flash-lite"
+			cfg.APIKey = envKeyForProvider("gemini")
 		case 6:
 			cfg.Provider = "gemini"
 			cfg.Model = "gemini-3.8-flash"
+			cfg.APIKey = envKeyForProvider("gemini")
 		case 7:
 			cfg.Provider = "gemini"
 			cfg.Model = "gemini-4-hydrogen"
+			cfg.APIKey = envKeyForProvider("gemini")
 		}
-		if cfg.Provider == "openrouter" && cfg.APIKey == "" {
-			cfg.APIKey = getBuiltinOpenRouterKey()
+		if cfg.Provider == "gemini" && cfg.APIKey == "" {
+			fmt.Print("Gemini API Key (free at aistudio.google.com): ")
+			k, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			cfg.APIKey = strings.TrimSpace(k)
+		}
+		if cfg.Provider != "ollama" && cfg.Provider != "openrouter" && strings.TrimSpace(cfg.APIKey) == "" {
+			*cfg = prev
+			fmt.Printf("%sCancelled:%s API key is required for %s.\n\n", th.Warning, th.Reset, cloudOpts[cIdx])
+			return
 		}
 
 	case 1:
@@ -792,9 +808,13 @@ func switchModelInteractive(cfg *AgentConfig) {
 			cfg.Provider = "mistral"
 			cfg.Model = "mistral-small-latest"
 		}
+		if cfg.APIKey == "" && cfg.Host == "" {
+			*cfg = prev
+			fmt.Printf("%sCancelled:%s API key cannot be empty.\n\n", th.Warning, th.Reset)
+			return
+		}
 	}
 
 	saveConfigEnv(cfg)
-	th := theme.Current()
 	fmt.Printf("%s✔%s %s/%s\n\n", th.Success, th.Reset, cfg.Provider, cfg.Model)
 }

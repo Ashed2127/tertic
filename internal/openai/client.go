@@ -154,8 +154,8 @@ func (c *Client) Chat(req openrouter.ChatCompletionRequest) (*openrouter.ChatCom
 		}
 
 		if chatResp.Error != nil {
-			lastErr = fmt.Errorf("API error: %s (code %d)", chatResp.Error.Message, chatResp.Error.Code)
-			if shouldFailover(resp.StatusCode, chatResp.Error.Code, chatResp.Error.Message) && idx < len(candidates)-1 {
+			lastErr = fmt.Errorf("API error: %s (code %s)", chatResp.Error.Message, chatResp.Error.Code)
+			if shouldFailover(resp.StatusCode, chatResp.Error.Code.Int(), chatResp.Error.Message) && idx < len(candidates)-1 {
 				continue
 			}
 			return nil, lastErr
