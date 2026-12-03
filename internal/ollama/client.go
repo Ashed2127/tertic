@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/Ashed2127/tertic/internal/openrouter"
@@ -23,6 +24,7 @@ type LocalModelInfo struct {
 
 var AvailableLocalModels = []LocalModelInfo{
 	{ID: "qwen2.5-coder:0.5b", Name: "Qwen 2.5 Coder 0.5B", Size: "397MB", Description: "Ultra-lightweight, fastest on any phone"},
+	{ID: "llama3.2:1b", Name: "Meta Llama 3.2 1B", Size: "1.3GB", Description: "Fast general instruction model for mobile"},
 	{ID: "deepseek-coder:1.3b", Name: "DeepSeek Coder 1.3B", Size: "776MB", Description: "Fast code synthesis, low RAM"},
 	{ID: "qwen2.5-coder:1.5b", Name: "Qwen 2.5 Coder 1.5B", Size: "986MB", Description: "Balanced speed & accuracy"},
 	{ID: "deepseek-r1:1.5b", Name: "DeepSeek R1 1.5B", Size: "1.1GB", Description: "Local reasoning & step-by-step logic"},
@@ -119,9 +121,30 @@ func PullModel(model string) error {
 }
 
 // Chat uses the OpenAI-compatible endpoint of Ollama (/v1/chat/completions)
+// and automatically falls back to prompt-only mode if the local model does not support native tools.
 func (c *Client) Chat(req openrouter.ChatCompletionRequest) (*openrouter.ChatCompletionResponse, error) {
 	req.Model = c.Model
+	chatResp, err := c.doChat(req)
+	if err != nil && len(req.Tools) > 0 && strings.Contains(strings.ToLower(err.Error()), "does not support tools") {
+		reqNoTools := req
+		reqNoTools.Tools = nil
+		var names []string
+		for _, t := range req.Tools {
+			names = append(names, t.Function.Name)
+		}
+		hint := fmt.Sprintf("\nAvailable tools (%s). To call one, reply with JSON: {\"name\":\"tool_name\",\"arguments\":{...}}", strings.Join(names, ", "))
+		msgsCopy := make([]openrouter.Message, len(req.Messages))
+		copy(msgsCopy, req.Messages)
+		if len(msgsCopy) > 0 && msgsCopy[0].Role == "system" {
+			msgsCopy[0].Content += hint
+		}
+		reqNoTools.Messages = msgsCopy
+		return c.doChat(reqNoTools)
+	}
+	return chatResp, err
+}
 
+func (c *Client) doChat(req openrouter.ChatCompletionRequest) (*openrouter.ChatCompletionResponse, error) {
 	reqBytes, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
