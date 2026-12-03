@@ -637,6 +637,7 @@ func buildProvider(cfg *AgentConfig) model.Provider {
 		return model.NewOpenAIProvider(cfg.Host, cfg.APIKey, cfg.Model)
 	case "ollama":
 		ollama.EnsureOllamaRunning()
+		go ollama.WarmModel(cfg.Host, cfg.Model)
 		return model.NewOllamaProvider(cfg.Host, cfg.Model)
 	case "openrouter":
 		key := cfg.APIKey
@@ -833,6 +834,11 @@ func main() {
 	runner.OnStreamText = func(text string) {
 		if opts.OutputFormat == "text" {
 			ui.StreamTypewriter(text)
+		}
+	}
+	runner.OnTokenDelta = func(delta string) {
+		if opts.OutputFormat == "text" {
+			fmt.Print(delta)
 		}
 	}
 	runner.OnAskUser = func(question string, choices []string) (string, error) {

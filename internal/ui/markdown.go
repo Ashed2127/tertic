@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/Ashed2127/tertic/internal/theme"
 )
@@ -119,29 +118,15 @@ func formatInlineMarkdown(text string, th theme.Theme) string {
 	return text
 }
 
-// StreamTypewriter streams text with smooth typing animation
+// StreamTypewriter prints text immediately (rendering Markdown when headings/codeblocks are present).
 func StreamTypewriter(text string) {
 	if text == "" {
 		return
 	}
-	th := theme.Current()
-
-	// If contains markdown codeblocks, render markdown directly for clean aesthetics
 	if strings.Contains(text, "```") || strings.Contains(text, "# ") {
 		RenderMarkdown(text)
 		return
 	}
-
-	runes := []rune(text)
-	for i := 0; i < len(runes); i++ {
-		fmt.Printf("%s%s%s", th.Text, string(runes[i]), th.Reset)
-		if runes[i] == '\n' {
-			time.Sleep(12 * time.Millisecond)
-		} else if runes[i] == '.' || runes[i] == '!' || runes[i] == '?' {
-			time.Sleep(10 * time.Millisecond)
-		} else {
-			time.Sleep(3 * time.Millisecond)
-		}
-	}
-	fmt.Println()
+	th := theme.Current()
+	fmt.Printf("%s%s%s\n", th.Text, text, th.Reset)
 }

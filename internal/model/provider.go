@@ -61,6 +61,12 @@ type Provider interface {
 	SupportsNativeTools() bool
 }
 
+// StreamingProvider is an optional interface for providers supporting live token streaming.
+type StreamingProvider interface {
+	Provider
+	GenerateStream(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions, onToken func(string)) (*Response, error)
+}
+
 // chatBackend abstracts any OpenAI-compatible chat client (OpenRouter, Ollama, Groq, Mistral).
 type chatBackend interface {
 	Chat(req openrouter.ChatCompletionRequest) (*openrouter.ChatCompletionResponse, error)
@@ -76,7 +82,7 @@ func (p *openAICompatProvider) Name() string              { return p.providerNam
 func (p *openAICompatProvider) ModelID() string           { return p.model }
 func (p *openAICompatProvider) SupportsNativeTools() bool { return true }
 
-func (p *openAICompatProvider) Generate(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions) (*Response, error) {
+func toOpenRouterRequest(modelID string, messages []Message, toolDefs []tools.ToolDefinition) openrouter.ChatCompletionRequest {
 	var orMsgs []openrouter.Message
 	for _, m := range messages {
 		var tcs []openrouter.ToolCall
@@ -100,21 +106,19 @@ func (p *openAICompatProvider) Generate(ctx context.Context, messages []Message,
 	}
 
 	req := openrouter.ChatCompletionRequest{
-		Model:    p.model,
+		Model:    modelID,
 		Messages: orMsgs,
 	}
 	if len(toolDefs) > 0 {
 		req.Tools = openrouter.ConvertToolDefinitions(toolDefs)
 	}
+	return req
+}
 
-	resp, err := p.backend.Chat(req)
-	if err != nil {
-		return nil, err
-	}
+func fromOpenRouterResponse(providerName string, resp *openrouter.ChatCompletionResponse) (*Response, error) {
 	if len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("no response choices returned from %s", p.providerName)
+		return nil, fmt.Errorf("no response choices returned from %s", providerName)
 	}
-
 	choice := resp.Choices[0]
 	res := &Response{
 		Content:      choice.Message.Content,
@@ -127,7 +131,6 @@ func (p *openAICompatProvider) Generate(ctx context.Context, messages []Message,
 			TotalTokens:      resp.Usage.TotalTokens,
 		}
 	}
-
 	for _, tc := range choice.Message.ToolCalls {
 		var args map[string]interface{}
 		_ = tools.UnmarshalJSON([]byte(tc.Function.Arguments), &args)
@@ -137,8 +140,16 @@ func (p *openAICompatProvider) Generate(ctx context.Context, messages []Message,
 			Arguments: args,
 		})
 	}
-
 	return res, nil
+}
+
+func (p *openAICompatProvider) Generate(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions) (*Response, error) {
+	req := toOpenRouterRequest(p.model, messages, toolDefs)
+	resp, err := p.backend.Chat(req)
+	if err != nil {
+		return nil, err
+	}
+	return fromOpenRouterResponse(p.providerName, resp)
 }
 
 // OpenAIFreeProvider wraps OVHcloud's keyless OpenAI-compatible free endpoint (gpt-oss-120b, gpt-oss-20b, etc.).
@@ -203,20 +214,34 @@ func NewOpenRouterProvider(apiKey, model string) *OpenRouterProvider {
 	}
 }
 
-// OllamaProvider wraps local Ollama models
-type OllamaProvider struct{ *openAICompatProvider }
+// OllamaProvider wraps local Ollama models with native streaming support.
+type OllamaProvider struct {
+	*openAICompatProvider
+	olClient *ollama.Client
+}
 
 func NewOllamaProvider(baseURL, model string) *OllamaProvider {
 	if baseURL == "" {
 		baseURL = ollama.DefaultHost
 	}
+	c := ollama.NewClient(baseURL, model)
 	return &OllamaProvider{
 		openAICompatProvider: &openAICompatProvider{
 			providerName: "ollama",
 			model:        model,
-			backend:      ollama.NewClient(baseURL, model),
+			backend:      c,
 		},
+		olClient: c,
 	}
+}
+
+func (p *OllamaProvider) GenerateStream(ctx context.Context, messages []Message, toolDefs []tools.ToolDefinition, opts ModelOptions, onToken func(string)) (*Response, error) {
+	req := toOpenRouterRequest(p.model, messages, toolDefs)
+	resp, err := p.olClient.StreamChat(ctx, req, onToken)
+	if err != nil {
+		return nil, err
+	}
+	return fromOpenRouterResponse(p.providerName, resp)
 }
 
 // GroqProvider wraps Groq Cloud API

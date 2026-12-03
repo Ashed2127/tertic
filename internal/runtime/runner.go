@@ -85,6 +85,7 @@ type Runner struct {
 	// Callbacks
 	OnProgress          func(role, status string)
 	OnStopProgress      func(finalMsg string)
+	OnTokenDelta        func(delta string)
 	OnStreamText        func(text string)
 	OnToolOutput        func(toolName, output string, err error)
 	OnStepsUpdated      func(steps []StepItem)
@@ -262,14 +263,29 @@ func (r *Runner) RunTurn(ctx context.Context, userPrompt string, opts TurnOption
 		return "", fmt.Errorf("no model provider configured")
 	}
 
-	// Build system prompt & tool list
-	sysPrompt := r.buildSystemPrompt(mode, opts)
-	toolDefs := r.allowedToolsForMode(mode, opts.DisableTools)
+	// Build system prompt & tool list (compact fast-path for local Ollama models)
+	isLocal := prov.Name() == "ollama"
+	var sysPrompt string
+	var toolDefs []tools.ToolDefinition
+	if isLocal {
+		sysPrompt = r.buildCompactLocalPrompt(mode, opts)
+		if !opts.DisableTools && needsLocalTools(userPrompt, r.History) {
+			toolDefs = r.compactLocalTools(mode)
+		}
+	} else {
+		sysPrompt = r.buildSystemPrompt(mode, opts)
+		toolDefs = r.allowedToolsForMode(mode, opts.DisableTools)
+	}
 
 	// Prepare turn messages without mutating r.History until turn completes cleanly
 	workingMsgs := make([]model.Message, 0, len(r.History)+8)
 	workingMsgs = append(workingMsgs, model.Message{Role: "system", Content: sysPrompt})
-	for _, m := range r.History {
+	histStart := 0
+	if isLocal && len(r.History) > 6 {
+		// Keep local CPU prefill fast by bounding recent context window
+		histStart = len(r.History) - 6
+	}
+	for _, m := range r.History[histStart:] {
 		if m.Role == "system" {
 			continue
 		}
@@ -300,7 +316,43 @@ func (r *Runner) RunTurn(ctx context.Context, userPrompt string, opts TurnOption
 	for step := 1; step <= maxSteps; step++ {
 		r.notifyProgress("Thinking", "Thinking...")
 
-		resp, err := prov.Generate(ctx, workingMsgs, toolDefs, modelOpts)
+		var resp *model.Response
+		var err error
+		streamedText := false
+
+		if sp, ok := prov.(model.StreamingProvider); ok && r.OnTokenDelta != nil && opts.JSONSchema == "" {
+			var leadBuf strings.Builder
+			decided := len(toolDefs) == 0
+			suppressStream := false
+			resp, err = sp.GenerateStream(ctx, workingMsgs, toolDefs, modelOpts, func(tok string) {
+				if tok == "" || suppressStream {
+					return
+				}
+				if !decided {
+					leadBuf.WriteString(tok)
+					trimmed := strings.TrimSpace(leadBuf.String())
+					if trimmed == "" {
+						return
+					}
+					decided = true
+					if strings.HasPrefix(trimmed, "{") {
+						suppressStream = true
+						return
+					}
+					r.stopProgress("")
+					r.OnTokenDelta(leadBuf.String())
+					streamedText = true
+					return
+				}
+				if !streamedText {
+					r.stopProgress("")
+					streamedText = true
+				}
+				r.OnTokenDelta(tok)
+			})
+		} else {
+			resp, err = prov.Generate(ctx, workingMsgs, toolDefs, modelOpts)
+		}
 		if err != nil {
 			r.stopProgress("")
 			r.emitEvent(StreamEvent{Type: "error", Error: err.Error()})
@@ -346,7 +398,11 @@ func (r *Runner) RunTurn(ctx context.Context, userPrompt string, opts TurnOption
 			r.stopProgress("")
 			if finalContent != "" {
 				r.emitEvent(StreamEvent{Type: "assistant_message", Content: finalContent, Usage: r.Usage})
-				if r.OnStreamText != nil {
+				if streamedText {
+					if r.OnTokenDelta != nil && !strings.HasSuffix(finalContent, "\n") {
+						r.OnTokenDelta("\n")
+					}
+				} else if r.OnStreamText != nil {
 					r.OnStreamText(finalContent)
 				}
 			}
@@ -418,6 +474,64 @@ func isValidJSONString(s string) bool {
 	trimmed = strings.TrimSpace(trimmed)
 	var js interface{}
 	return json.Unmarshal([]byte(trimmed), &js) == nil
+}
+
+func (r *Runner) buildCompactLocalPrompt(mode config.ExecutionMode, opts TurnOptions) string {
+	var sb strings.Builder
+	sb.WriteString("You are Tertic, a concise coding assistant. Workspace: ")
+	sb.WriteString(r.WorkDir)
+	sb.WriteString(". Answer concisely. For coding tasks, use tools directly to edit files and verify with execute_bash.")
+	if mode == config.ModePlan {
+		sb.WriteString(" Mode: PLAN (read-only).")
+	}
+	if opts.ExtraSystemPrompt != "" {
+		sb.WriteString(" " + opts.ExtraSystemPrompt)
+	}
+	if opts.JSONSchema != "" {
+		sb.WriteString(" Output ONLY valid JSON matching: " + opts.JSONSchema)
+	}
+	return sb.String()
+}
+
+func (r *Runner) compactLocalTools(mode config.ExecutionMode) []tools.ToolDefinition {
+	all := tools.GetToolDefinitions()
+	var out []tools.ToolDefinition
+	for _, d := range all {
+		switch d.Name {
+		case "read_file", "list_dir":
+			out = append(out, d)
+		case "write_file", "edit_file", "execute_bash":
+			if mode != config.ModePlan {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+func needsLocalTools(prompt string, hist []model.Message) bool {
+	if len(hist) > 0 {
+		for _, m := range hist {
+			if len(m.ToolCalls) > 0 || m.Role == "tool" {
+				return true
+			}
+		}
+	}
+	p := strings.ToLower(prompt)
+	if strings.Contains(p, "@") || strings.Contains(p, "/") || strings.Contains(p, ".") {
+		return true
+	}
+	kws := []string{
+		"file", "dir", "folder", "read", "write", "edit", "create", "build", "make",
+		"run", "exec", "test", "fix", "debug", "compile", "install", "git", "bash",
+		"cmd", "command", "code", "script", "app", "server", "list", "ls", "grep", "search",
+	}
+	for _, kw := range kws {
+		if strings.Contains(p, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) buildSystemPrompt(mode config.ExecutionMode, opts TurnOptions) string {
