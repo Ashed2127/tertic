@@ -836,11 +836,6 @@ func main() {
 			ui.StreamTypewriter(text)
 		}
 	}
-	runner.OnTokenDelta = func(delta string) {
-		if opts.OutputFormat == "text" {
-			fmt.Print(delta)
-		}
-	}
 	runner.OnAskUser = func(question string, choices []string) (string, error) {
 		if opts.PrintMode {
 			return "", fmt.Errorf("ask_user requires interactive terminal")

@@ -478,9 +478,9 @@ func isValidJSONString(s string) bool {
 
 func (r *Runner) buildCompactLocalPrompt(mode config.ExecutionMode, opts TurnOptions) string {
 	var sb strings.Builder
-	sb.WriteString("You are Tertic, a concise coding assistant. Workspace: ")
+	sb.WriteString("You are Tertic, an autonomous coding agent in ")
 	sb.WriteString(r.WorkDir)
-	sb.WriteString(". Answer concisely. For coding tasks, use tools directly to edit files and verify with execute_bash.")
+	sb.WriteString(". Never print code blocks in chat. For coding tasks, call write_file/edit_file to save files and execute_bash to run/verify, then reply in 1-2 sentences.")
 	if mode == config.ModePlan {
 		sb.WriteString(" Mode: PLAN (read-only).")
 	}
